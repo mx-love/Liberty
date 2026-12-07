@@ -2,10 +2,8 @@ import {
   issueProxyCapability,
   readCookie,
   sameOriginNoStoreHeaders,
-  validateProxyTarget,
   verifyBrowserSession,
 } from '../_lib/proxy-security.js';
-import { getTvboxAllowedOrigins } from '../_lib/tvbox-config.js';
 
 const MAX_TOKEN_REQUEST_BYTES = 8 * 1024;
 const MAX_BATCH_TARGETS = 25;
@@ -19,17 +17,7 @@ function json(data, status = 200) {
   });
 }
 
-async function resolveExtraOriginsIfNeeded(targets, env, fetchImpl) {
-  if (!String(env?.TVBOX_CONFIG_URLS || '').trim()) return [];
-  const needsDynamicCheck = targets.some((entry) => {
-    const check = validateProxyTarget(entry?.target, env);
-    return !check.ok && check.reason === 'target_not_allowed';
-  });
-  if (!needsDynamicCheck) return [];
-  return getTvboxAllowedOrigins(env, fetchImpl);
-}
-
-export async function onRequest({ request, env, fetchImpl = globalThis.fetch }) {
+export async function onRequest({ request, env }) {
   if (request.method !== 'POST') return json({ success: false, error: 'method_not_allowed' }, 405);
   const contentLength = Number(request.headers.get('Content-Length') || 0);
   if (contentLength > MAX_TOKEN_REQUEST_BYTES) {
@@ -56,18 +44,12 @@ export async function onRequest({ request, env, fetchImpl = globalThis.fetch }) 
     if (body.targets.length === 0 || body.targets.length > MAX_BATCH_TARGETS) {
       return json({ success: false, error: 'invalid_batch_size' }, 400);
     }
-    const extraOrigins = await resolveExtraOriginsIfNeeded(body.targets, env, fetchImpl);
     const capabilities = {};
     for (const item of body.targets) {
       const target = typeof item === 'string' ? item : item?.target;
       const method = typeof item === 'string' ? 'GET' : (item?.method || 'GET');
       if (!target || typeof target !== 'string') continue;
-      const capability = await issueProxyCapability({
-        env,
-        method,
-        target,
-        extraOrigins,
-      });
+      const capability = await issueProxyCapability({ env, method, target });
       if (!capability.ok && capability.reason === 'proxy_signing_not_configured') {
         return json({ success: false, error: capability.reason }, 503);
       }
@@ -86,13 +68,11 @@ export async function onRequest({ request, env, fetchImpl = globalThis.fetch }) 
     return json({ success: true, capabilities });
   }
 
-  // Single capability issuance (default / legacy contract)
-  const extraOrigins = await resolveExtraOriginsIfNeeded([{ target: body?.target }], env, fetchImpl);
+  // Single capability issuance
   const capability = await issueProxyCapability({
     env,
     method: body?.method,
     target: body?.target,
-    extraOrigins,
   });
   if (!capability.ok) {
     const status = capability.reason === 'proxy_signing_not_configured' ? 503 : 403;

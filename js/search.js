@@ -26,7 +26,6 @@ function resolveSearchSourceConfig(apiId) {
             apiBaseUrl: customApi.url,
             apiName: customApi.name,
             customApiUrl: customApi.url,
-            tvboxType: 1,
         };
     }
 
@@ -36,19 +35,7 @@ function resolveSearchSourceConfig(apiId) {
         apiBaseUrl: site.api,
         apiName: site.name,
         customApiUrl: undefined,
-        tvboxType: site.tvboxType || 1,
     };
-}
-
-function buildSourceSearchUrl(sourceConfig, query, page = 1) {
-    // TVBox type 4 remote HTTP spider endpoints already point to their own query path.
-    if (sourceConfig.tvboxType === 4) {
-        const parsed = new URL(sourceConfig.apiBaseUrl);
-        parsed.searchParams.set('wd', String(query || ''));
-        if (page > 1) parsed.searchParams.set('pg', String(page));
-        return parsed.toString();
-    }
-    return buildSearchEndpointUrl(sourceConfig.apiBaseUrl, query, page);
 }
 
 function createLinkedAbortController(externalSignal, timeoutMs) {
@@ -79,7 +66,7 @@ window.buildSearchTargetUrlForApi = function buildSearchTargetUrlForApi(apiId, q
     const sourceConfig = resolveSearchSourceConfig(apiId);
     if (!sourceConfig) return '';
     try {
-        return buildSourceSearchUrl(sourceConfig, query, page);
+        return buildSearchEndpointUrl(sourceConfig.apiBaseUrl, query, page);
     } catch {
         return '';
     }
@@ -91,7 +78,7 @@ async function searchByAPIAndKeyWord(apiId, query, options = {}) {
     if (!sourceConfig) return [];
     if (externalSignal?.aborted) return [];
 
-    const apiUrl = buildSourceSearchUrl(sourceConfig, query, 1);
+    const apiUrl = buildSearchEndpointUrl(sourceConfig.apiBaseUrl, query, 1);
     const requestGuard = createLinkedAbortController(externalSignal, 15000);
 
     try {
@@ -130,7 +117,7 @@ async function searchByAPIAndKeyWord(apiId, query, options = {}) {
             const additionalPagePromises = [];
 
             for (let page = 2; page <= pagesToFetch + 1; page += 1) {
-                const pageUrl = buildSourceSearchUrl(sourceConfig, query, page);
+                const pageUrl = buildSearchEndpointUrl(sourceConfig.apiBaseUrl, query, page);
                 const pagePromise = (async () => {
                     const pageGuard = createLinkedAbortController(externalSignal, 15000);
                     try {

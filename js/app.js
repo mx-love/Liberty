@@ -44,8 +44,11 @@ let currentSearchQuery = '';
 let currentSearchResults = [];
 let filteredSearchResults = [];
 let visibleSearchResultCount = SEARCH_PAGE_SIZE;
+let showIrrelevantSearchResults = false;
+let hiddenIrrelevantResultCount = 0;
+let lastToolbarSignature = '';
 let searchResultFilters = {
-    sort: 'latest',
+    sort: 'relevance',
     type: 'all',
     source: 'all',
     year: 'all'
@@ -123,7 +126,6 @@ function initAPICheckboxes() {
         const checked = selectedAPIs.includes(apiKey);
         const safeApiKey = escapeHtml(apiKey);
         const safeApiName = escapeHtml(api.name || apiKey);
-        const tvboxTag = api.fromTvbox ? '<span class="ml-1 text-[10px] text-cyan-400">[TV]</span>' : '';
 
         const checkbox = document.createElement('div');
         checkbox.className = 'flex items-center';
@@ -132,7 +134,7 @@ function initAPICheckboxes() {
                    class="form-checkbox h-3 w-3 text-blue-600 bg-[#222] border border-[#333]" 
                    ${checked ? 'checked' : ''} 
                    data-api="${safeApiKey}">
-            <label for="api_${safeApiKey}" class="ml-1 text-xs text-gray-400 truncate" title="${safeApiName}">${safeApiName}${tvboxTag}</label>
+            <label for="api_${safeApiKey}" class="ml-1 text-xs text-gray-400 truncate" title="${safeApiName}">${safeApiName}</label>
         `;
         normaldiv.appendChild(checkbox);
 
@@ -954,14 +956,43 @@ function getResultYear(item) {
     return 0;
 }
 
+function splitQueryTokens(query) {
+    return String(query || '')
+        .trim()
+        .split(/[\s·・\-_—~～,，.。:：;；!！?？/\\|()[\]（）〖〗《》]+/u)
+        .map(token => searchNormalizeFlat(token))
+        .filter(Boolean);
+}
+
 function getFlatTitleScore(item, query) {
     const q = searchNormalizeFlat(query);
     const name = searchNormalizeFlat(item.vod_name);
 
     if (!q || !name) return 0;
-    if (name === q) return 100;
-    if (name.startsWith(q)) return 90;
-    if (name.includes(q)) return 70;
+    if (name === q) return 120;
+    if (name.startsWith(q)) return 100;
+    if (name.includes(q)) return 85;
+
+    const sub = searchNormalizeFlat(item.vod_sub || item.vod_en || '');
+    if (sub && sub.includes(q)) return 70;
+
+    // 多词搜索：所有词均命中标题或别名（如 "庆余年 第二季"）
+    const tokens = splitQueryTokens(query);
+    if (tokens.length >= 2) {
+        const titlePool = `${name} ${sub}`;
+        if (tokens.every(token => titlePool.includes(token))) {
+            return 60;
+        }
+    }
+
+    // 支持按演员或导演名精准搜索（至少 2 个字符避免单字误命中）
+    if (q.length >= 2) {
+        const people = searchNormalizeFlat([item.vod_actor, item.vod_director].filter(Boolean).join(' '));
+        if (people && people.includes(q)) {
+            return 40;
+        }
+    }
+
     return -50;
 }
 
@@ -1030,7 +1061,7 @@ function getYearFilterBucket(item) {
     return 'earlier';
 }
 
-function sortSearchResults(results, query, sortMode = 'latest') {
+function sortSearchResults(results, query, sortMode = 'relevance') {
     return [...results].sort((a, b) => {
         const yearA = a._resultYear !== undefined ? a._resultYear : getResultYear(a);
         const yearB = b._resultYear !== undefined ? b._resultYear : getResultYear(b);
@@ -1053,9 +1084,9 @@ function sortSearchResults(results, query, sortMode = 'latest') {
 
         if (sortMode === 'source') {
             if (sourceDiff !== 0) return sourceDiff;
+            if (titleDiff !== 0) return titleDiff;
             if (!!yearB !== !!yearA) return yearB ? 1 : -1;
             if (yearB !== yearA) return yearB - yearA;
-            if (titleDiff !== 0) return titleDiff;
             if (qualityDiff !== 0) return qualityDiff;
             return (a.vod_name || '').localeCompare(b.vod_name || '');
         }
@@ -1089,12 +1120,14 @@ function optimizeSearchResults(results, query = '') {
         if (seen.has(dedupeKey)) return;
         seen.add(dedupeKey);
 
+        const titleScore = getFlatTitleScore(item, query);
         flatResults.push({
             ...item,
             _mergedCount: 1,
             _mergedSources: null,
             _groupId: '',
-            _titleScore: getFlatTitleScore(item, query),
+            _titleScore: titleScore,
+            _isRelevant: !query || titleScore > 0,
             _qualityScore: getFlatQualityScore(item),
             _resultYear: getResultYear(item)
         });
@@ -1102,7 +1135,7 @@ function optimizeSearchResults(results, query = '') {
 
     mergedSearchGroups = {};
 
-    return sortSearchResults(flatResults, query, 'latest');
+    return sortSearchResults(flatResults, query, 'relevance');
 }
 
 function getSearchResultSourceKey(item) {
@@ -1150,11 +1183,42 @@ function ensureSearchFilterToolbar() {
     return toolbar;
 }
 
-function renderSearchFilterToolbar() {
+function getBaseSearchPool() {
+    const hasRelevant = currentSearchResults.some(item => item._isRelevant);
+    if (hasRelevant && !showIrrelevantSearchResults) {
+        const relevant = currentSearchResults.filter(item => item._isRelevant);
+        hiddenIrrelevantResultCount = currentSearchResults.length - relevant.length;
+        return relevant;
+    }
+    hiddenIrrelevantResultCount = 0;
+    return currentSearchResults;
+}
+
+function toggleIrrelevantSearchResults() {
+    showIrrelevantSearchResults = !showIrrelevantSearchResults;
+    lastToolbarSignature = '';
+    applySearchFilters(true);
+}
+
+function renderSearchFilterToolbar(force = false) {
     const toolbar = ensureSearchFilterToolbar();
     if (!toolbar) return;
 
-    const sourceOptions = getSourceFilterOptions(currentSearchResults)
+    const basePool = getBaseSearchPool();
+    const sources = getSourceFilterOptions(basePool);
+    const signature = JSON.stringify({
+        filters: searchResultFilters,
+        sources: sources.map(s => `${s.key}:${s.count}`),
+    });
+
+    // 渐进加载期间若选项未变或用户正聚焦筛选框，避免打断下拉选择
+    const activeInsideToolbar = document.activeElement && toolbar.contains(document.activeElement);
+    if (!force && (signature === lastToolbarSignature || activeInsideToolbar)) {
+        return;
+    }
+    lastToolbarSignature = signature;
+
+    const sourceOptions = sources
         .map(source => `<option value="${escapeHtml(source.key)}" ${searchResultFilters.source === source.key ? 'selected' : ''}>${escapeHtml(source.label)} (${source.count})</option>`)
         .join('');
 
@@ -1162,8 +1226,8 @@ function renderSearchFilterToolbar() {
         <div class="search-filter-group">
             <label for="searchSortMode">排序</label>
             <select id="searchSortMode">
-                <option value="latest" ${searchResultFilters.sort === 'latest' ? 'selected' : ''}>最新优先</option>
                 <option value="relevance" ${searchResultFilters.sort === 'relevance' ? 'selected' : ''}>相关优先</option>
+                <option value="latest" ${searchResultFilters.sort === 'latest' ? 'selected' : ''}>最新优先</option>
                 <option value="source" ${searchResultFilters.sort === 'source' ? 'selected' : ''}>来源优先</option>
             </select>
         </div>
@@ -1217,7 +1281,8 @@ function renderSearchFilterToolbar() {
 }
 
 function getFilteredSearchResults() {
-    let results = currentSearchResults.filter(item => {
+    const basePool = getBaseSearchPool();
+    let results = basePool.filter(item => {
         if (searchResultFilters.type !== 'all' && getSearchResultType(item) !== searchResultFilters.type) {
             return false;
         }
@@ -1239,15 +1304,25 @@ function getFilteredSearchResults() {
 function updateSearchResultCount() {
     const countEl = document.getElementById('searchResultsCount');
     const countContainer = countEl ? countEl.parentElement : null;
-    const total = currentSearchResults.length;
+    const basePool = getBaseSearchPool();
+    const total = basePool.length;
     const filtered = filteredSearchResults.length;
     const shown = Math.min(visibleSearchResultCount, filtered);
+    const irrelevantTotal = currentSearchResults.filter(item => !item._isRelevant).length;
+
     const message = filtered === total
         ? `共 ${total} 个结果，当前显示 ${shown} 个`
         : `筛选后 ${filtered} 个结果 · 已显示 ${shown} / 共 ${total}`;
 
+    let noiseControl = '';
+    if (hiddenIrrelevantResultCount > 0) {
+        noiseControl = ` <span class="text-gray-500">· 已过滤 ${hiddenIrrelevantResultCount} 条无关结果</span> <button type="button" onclick="toggleIrrelevantSearchResults()" class="text-cyan-400 hover:text-cyan-300 underline ml-1">查看全部</button>`;
+    } else if (showIrrelevantSearchResults && irrelevantTotal > 0) {
+        noiseControl = ` <span class="text-gray-500">· 含 ${irrelevantTotal} 条弱相关结果</span> <button type="button" onclick="toggleIrrelevantSearchResults()" class="text-cyan-400 hover:text-cyan-300 underline ml-1">隐藏无关</button>`;
+    }
+
     if (countContainer) {
-        countContainer.innerHTML = `<span id="searchResultsCount">${escapeHtml(message)}</span>`;
+        countContainer.innerHTML = `<span id="searchResultsCount">${escapeHtml(message)}</span>${noiseControl}`;
     }
 }
 
@@ -1342,6 +1417,7 @@ function renderSearchResultCard(item) {
                     ${hasCover ? `
                     <img src="${safePic}" alt="${safeName}"
                          class="search-card-img transition-transform hover:scale-105"
+                         referrerpolicy="no-referrer"
                          onerror="this.onerror=null; this.closest('.search-card-img-container').classList.add('image-error'); this.remove();"
                          loading="lazy">` : ''}
                 </div>
@@ -1467,8 +1543,11 @@ async function search() {
         currentSearchResults = [];
         filteredSearchResults = [];
         visibleSearchResultCount = SEARCH_PAGE_SIZE;
+        showIrrelevantSearchResults = false;
+        hiddenIrrelevantResultCount = 0;
+        lastToolbarSignature = '';
         searchResultFilters = {
-            sort: 'latest',
+            sort: 'relevance',
             type: 'all',
             source: 'all',
             year: 'all'
@@ -1539,11 +1618,13 @@ async function search() {
         revealResultsArea();
 
         if (!currentSearchResults || currentSearchResults.length === 0) {
-            renderSearchFilterToolbar();
+            renderSearchFilterToolbar(true);
             filteredSearchResults = [];
             updateSearchResultCount();
             renderNoSearchResults('没有找到匹配的结果', '请尝试其他关键词或更换数据源');
             renderSearchLoadMore();
+        } else {
+            renderSearchFilterToolbar(true);
         }
     } catch (error) {
         if (generation !== activeSearchGeneration || searchController.signal.aborted) {

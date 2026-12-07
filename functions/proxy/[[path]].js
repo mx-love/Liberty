@@ -3,7 +3,6 @@ import {
   validateProxyTarget,
   verifyProxyCapability,
 } from '../_lib/proxy-security.js';
-import { getTvboxAllowedOrigins } from '../_lib/tvbox-config.js';
 
 const DEFAULT_TIMEOUT_MS = 12_000;
 const MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
@@ -58,7 +57,7 @@ async function readBoundedBody(upstream) {
   return body;
 }
 
-async function fetchAllowedTarget(target, request, env, extraOrigins, fetchImpl, signal) {
+async function fetchAllowedTarget(target, request, env, fetchImpl, signal) {
   let current = target;
   for (let redirectCount = 0; redirectCount <= MAX_REDIRECTS; redirectCount += 1) {
     const upstream = await fetchImpl(current.toString(), {
@@ -74,7 +73,7 @@ async function fetchAllowedTarget(target, request, env, extraOrigins, fetchImpl,
     if (redirectCount === MAX_REDIRECTS) throw new Error('redirect_limit');
     const location = upstream.headers.get('Location');
     const redirected = location ? new URL(location, current) : null;
-    const validation = validateProxyTarget(redirected?.toString(), env, extraOrigins);
+    const validation = validateProxyTarget(redirected?.toString(), env);
     if (!validation.ok) throw new Error('redirect_not_allowed');
     current = validation.target;
   }
@@ -88,16 +87,9 @@ export async function onRequest(context) {
   }
   if (!['GET', 'HEAD'].includes(request.method)) return error('method_not_allowed', 405);
 
-  const fetchImpl = context.fetchImpl || globalThis.fetch;
   const requestUrl = new URL(request.url);
   const rawTarget = targetFromPath(requestUrl.pathname);
-
-  let extraOrigins = [];
-  let targetValidation = validateProxyTarget(rawTarget, env);
-  if (!targetValidation.ok && targetValidation.reason === 'target_not_allowed' && String(env?.TVBOX_CONFIG_URLS || '').trim()) {
-    extraOrigins = await getTvboxAllowedOrigins(env, fetchImpl);
-    targetValidation = validateProxyTarget(rawTarget, env, extraOrigins);
-  }
+  const targetValidation = validateProxyTarget(rawTarget, env);
   if (!targetValidation.ok) return error(targetValidation.reason, 403);
 
   const authorization = await verifyProxyCapability({
@@ -107,7 +99,6 @@ export async function onRequest(context) {
     expiresAt: requestUrl.searchParams.get('pxe'),
     nonce: requestUrl.searchParams.get('pxn'),
     signature: requestUrl.searchParams.get('pxs'),
-    extraOrigins,
   });
   if (!authorization.ok) return error(authorization.reason, 401);
 
@@ -127,12 +118,12 @@ export async function onRequest(context) {
   else request.signal?.addEventListener('abort', abortFromRequest, { once: true });
 
   try {
+    const fetchImpl = context.fetchImpl || globalThis.fetch;
     const upstream = await Promise.race([
       fetchAllowedTarget(
         authorization.target,
         request,
         env,
-        extraOrigins,
         fetchImpl,
         controller.signal,
       ),

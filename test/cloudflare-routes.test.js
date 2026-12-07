@@ -29,7 +29,6 @@ test('Functions API, proxy, danmu, and watch paths remain routed through Functio
     for (const path of [
         '/api/auth-session',
         '/api/proxy-token',
-        '/api/tvbox-sources',
         '/api/danmu/match',
         '/api/watch/room',
         '/proxy/example',

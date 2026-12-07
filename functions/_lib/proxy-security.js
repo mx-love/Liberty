@@ -90,18 +90,17 @@ export function normalizeProxyTarget(value) {
   return target;
 }
 
-export function getAllowedProxyOrigins(env = {}, extraOrigins = []) {
+export function getAllowedProxyOrigins(env = {}) {
   return new Set([
     ...DEFAULT_ALLOWED_ORIGINS,
     ...parseConfiguredOrigins(env.PROXY_ALLOWED_ORIGINS),
-    ...parseConfiguredOrigins(Array.isArray(extraOrigins) ? extraOrigins.join(',') : ''),
   ]);
 }
 
-export function validateProxyTarget(value, env = {}, extraOrigins = []) {
+export function validateProxyTarget(value, env = {}) {
   const target = normalizeProxyTarget(value);
   if (!target) return { ok: false, reason: 'invalid_target' };
-  if (!getAllowedProxyOrigins(env, extraOrigins).has(target.origin)) {
+  if (!getAllowedProxyOrigins(env).has(target.origin)) {
     return { ok: false, reason: 'target_not_allowed' };
   }
   if (MEDIA_EXTENSION_PATTERN.test(target.pathname)) {
@@ -163,11 +162,10 @@ export async function issueProxyCapability({
   method = 'GET',
   target,
   now = Date.now(),
-  extraOrigins = [],
 }) {
   const secret = capabilitySecret(env);
   if (!secret) return { ok: false, reason: 'proxy_signing_not_configured' };
-  const validation = validateProxyTarget(target, env, extraOrigins);
+  const validation = validateProxyTarget(target, env);
   if (!validation.ok) return validation;
   const normalizedMethod = String(method || '').toUpperCase();
   if (!['GET', 'HEAD'].includes(normalizedMethod)) return { ok: false, reason: 'method_not_allowed' };
@@ -190,11 +188,10 @@ export async function verifyProxyCapability({
   nonce,
   signature,
   now = Date.now(),
-  extraOrigins = [],
 }) {
   const secret = capabilitySecret(env);
   if (!secret) return { ok: false, reason: 'proxy_signing_not_configured' };
-  const validation = validateProxyTarget(target, env, extraOrigins);
+  const validation = validateProxyTarget(target, env);
   if (!validation.ok) return validation;
   const normalizedMethod = String(method || '').toUpperCase();
   const expiry = Number(expiresAt);

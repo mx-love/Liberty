@@ -93,16 +93,6 @@
                     <span>已选API数量：<span id="selectedApiCount" class="text-white">0</span></span>
                     <span id="siteStatus" class="ml-2"></span>
                 </div>
-
-                <!-- TVBox 环境变量订阅状态（由 Cloudflare TVBOX_CONFIG_URLS 驱动） -->
-                <div id="tvboxStatusSection" class="hidden mt-3 pt-2 border-t border-[#262626]">
-                    <div class="flex items-center justify-between gap-2">
-                        <span class="text-xs text-cyan-400 font-medium">TVBox 环境变量订阅</span>
-                        <button type="button" onclick="window.LibertyTvbox?.refresh()" class="px-2 py-0.5 bg-[#222] hover:bg-[#333] text-gray-200 text-[11px] rounded border border-[#333] transition-colors">刷新</button>
-                    </div>
-                    <p id="tvboxStatusText" class="text-[11px] text-gray-400 mt-1"></p>
-                    <p id="tvboxStatusDetail" class="hidden text-[11px] text-amber-400/90 mt-1 leading-relaxed"></p>
-                </div>
             </div>
 
             <!-- 自定义API管理区域 -->
@@ -457,7 +447,6 @@
     <script src="js/search.js"></script>
     <script src="js/watch-room/ui.js"></script>
     <script src="js/app.js"></script>
-    <script src="js/tvbox-sources.js"></script>
 
     <!-- PWA 注册 -->
     <script src="js/pwa-register.js"></script>
