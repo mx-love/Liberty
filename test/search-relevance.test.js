@@ -124,3 +124,128 @@ test('dynamic search filter options reflect actual result types and exact years'
   assert.equal(stats.only2026Count, 1);
   assert.equal(stats.only2026Year, 2026);
 });
+
+test('search filter toolbar updates sort active state and reset even when focus is inside toolbar', () => {
+  const harness = createAppSearchHarness();
+
+  function makeClassList() {
+    const set = new Set();
+    return {
+      add: (...names) => names.forEach((n) => set.add(n)),
+      remove: (...names) => names.forEach((n) => set.delete(n)),
+      toggle: (name, force) => {
+        if (force === undefined) {
+          if (set.has(name)) { set.delete(name); return false; }
+          set.add(name); return true;
+        }
+        if (force) set.add(name);
+        else set.delete(name);
+        return Boolean(force);
+      },
+      contains: (name) => set.has(name),
+    };
+  }
+
+  function makeEl(extra = {}) {
+    return {
+      dataset: {},
+      style: {},
+      value: 'all',
+      innerHTML: '',
+      classList: makeClassList(),
+      attrs: {},
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      addEventListener() {},
+      ...extra,
+    };
+  }
+
+  const sortButtons = [
+    makeEl({ dataset: { sort: 'relevance' }, offsetLeft: 3, offsetWidth: 72 }),
+    makeEl({ dataset: { sort: 'latest' }, offsetLeft: 77, offsetWidth: 72 }),
+    makeEl({ dataset: { sort: 'source' }, offsetLeft: 151, offsetWidth: 72 }),
+  ];
+  const thumb = makeEl();
+  const segment = makeEl();
+  const typeSelect = makeEl();
+  const sourceSelect = makeEl();
+  const yearSelect = makeEl();
+  const typeGroup = makeEl();
+  const sourceGroup = makeEl();
+  const yearGroup = makeEl();
+  const resetBtn = makeEl();
+  const chipsContainer = makeEl();
+
+  const toolbar = makeEl({
+    id: 'searchFilterToolbar',
+    contains: () => true,
+    querySelector(sel) {
+      const map = {
+        '.search-sort-segment': segment,
+        '.search-sort-thumb': thumb,
+        '.search-sort-pill.active': sortButtons.find((b) => b.classList.contains('active')) || null,
+        '[data-filter-group="type"]': typeGroup,
+        '[data-filter-group="source"]': sourceGroup,
+        '[data-filter-group="year"]': yearGroup,
+        '#searchTypeFilter': typeSelect,
+        '#searchSourceFilter': sourceSelect,
+        '#searchYearFilter': yearSelect,
+        '#searchFilterResetBtn': resetBtn,
+        '#searchActiveChips': chipsContainer,
+      };
+      return map[sel] || null;
+    },
+    querySelectorAll(sel) {
+      return sel === '.search-sort-pill[data-sort]' ? sortButtons : [];
+    },
+  });
+
+  harness.context.document.getElementById = (id) => (id === 'searchFilterToolbar' ? toolbar : null);
+  // 模拟点击排序按钮后焦点正停留在 toolbar 内部（曾导致旧版跳过重绘、双高亮错乱）
+  harness.context.document.activeElement = sortButtons[1];
+  harness.context.__raw = [
+    { vod_id: '1', vod_name: '两京十五日', vod_year: '2026', type_name: '国产剧', source_code: 'guangsu', source_name: '光速' },
+    { vod_id: '2', vod_name: '两京十五日', vod_year: '2025', type_name: '国产剧', source_code: 'bfzy', source_name: '暴风资源' },
+  ];
+
+  harness.eval(`
+    currentSearchQuery = '两京十五日';
+    currentSearchResults = optimizeSearchResults(__raw, '两京十五日');
+    renderSearchFilterToolbar(true);
+    setSearchSortMode('source');
+  `);
+
+  assert.deepEqual(
+    sortButtons.map((b) => b.classList.contains('active')),
+    [false, false, true],
+    'Exactly one sort pill (source) must be active after clicking source'
+  );
+  assert.equal(thumb.style.transform, 'translateX(151px)');
+  assert.equal(resetBtn.classList.contains('is-hidden'), false);
+
+  // 继续在焦点位于 toolbar 内时切换为 latest，再点重置
+  harness.eval(`setSearchSortMode('latest');`);
+  assert.deepEqual(
+    sortButtons.map((b) => b.classList.contains('active')),
+    [false, true, false],
+    'Exactly one sort pill (latest) must be active after clicking latest'
+  );
+  assert.equal(thumb.style.transform, 'translateX(77px)');
+
+  harness.eval(`
+    searchResultFilters.year = '2026';
+    lastToolbarSignature = '';
+    applySearchFilters(true);
+  `);
+  assert.equal(chipsContainer.classList.contains('is-hidden'), false);
+  assert.ok(chipsContainer.innerHTML.includes('年份：2026年'));
+
+  harness.eval(`resetSearchFilters();`);
+  assert.deepEqual(
+    sortButtons.map((b) => b.classList.contains('active')),
+    [true, false, false],
+    'Reset must immediately restore relevance pill as the sole active sort button'
+  );
+  assert.equal(resetBtn.classList.contains('is-hidden'), true);
+  assert.equal(chipsContainer.classList.contains('is-hidden'), true);
+});

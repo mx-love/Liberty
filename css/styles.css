@@ -911,50 +911,85 @@ body {
 
 .search-filter-toolbar {
     display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+    margin-bottom: 1.125rem;
+    padding: 0.625rem 0.75rem;
+    border: 1px solid rgba(148, 163, 184, 0.14);
+    border-radius: 12px;
+    background: linear-gradient(180deg, rgba(17, 25, 39, 0.88), rgba(13, 20, 32, 0.92));
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    backdrop-filter: blur(10px);
+}
+
+.search-toolbar-main {
+    display: flex;
     flex-wrap: wrap;
     gap: 0.625rem 0.875rem;
     align-items: center;
     justify-content: space-between;
-    margin-bottom: 1rem;
-    padding: 0.55rem 0.75rem;
-    border: 1px solid rgba(148, 163, 184, 0.16);
-    border-radius: 10px;
-    background: rgba(15, 22, 34, 0.78);
-    backdrop-filter: blur(8px);
 }
 
 .search-sort-segment {
+    position: relative;
     display: inline-flex;
     align-items: center;
-    gap: 0.25rem;
-    padding: 0.2rem;
-    border-radius: 8px;
-    background: rgba(10, 15, 25, 0.85);
-    border: 1px solid rgba(51, 65, 85, 0.65);
+    gap: 2px;
+    padding: 3px;
+    border-radius: 9px;
+    background: rgba(7, 11, 20, 0.88);
+    border: 1px solid rgba(148, 163, 184, 0.14);
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+.search-sort-thumb {
+    position: absolute;
+    top: 3px;
+    bottom: 3px;
+    left: 0;
+    border-radius: 6px;
+    background: linear-gradient(180deg, rgba(0, 204, 255, 0.24), rgba(0, 168, 232, 0.14));
+    border: 1px solid rgba(0, 204, 255, 0.46);
+    box-shadow: 0 2px 10px rgba(0, 204, 255, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    pointer-events: none;
+    opacity: 0;
+    transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), width 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.16s ease;
+    will-change: transform, width;
 }
 
 .search-sort-pill {
+    position: relative;
+    z-index: 1;
+    height: 28px;
     border: 0;
     border-radius: 6px;
-    background: transparent;
-    color: #94a3b8;
-    padding: 0.35rem 0.7rem;
+    background: transparent !important;
+    color: #8fa3bd;
+    padding: 0 0.8rem;
     font-size: 0.8125rem;
-    line-height: 1.25;
+    font-weight: 500;
+    line-height: 28px;
     cursor: pointer;
-    transition: background-color 0.16s ease, color 0.16s ease;
+    user-select: none;
+    transition: color 0.16s ease;
     white-space: nowrap;
 }
 
-.search-sort-pill:hover {
+.search-sort-pill:hover:not(.active) {
     color: #e2e8f0;
-    background: rgba(51, 65, 85, 0.45);
 }
 
 .search-sort-pill.active {
-    color: #ffffff;
-    background: rgba(0, 204, 255, 0.2);
-    box-shadow: inset 0 0 0 1px rgba(0, 204, 255, 0.45);
+    color: #f8fafc;
+    font-weight: 600;
+}
+
+.search-sort-pill:focus {
+    outline: none;
+}
+
+.search-sort-pill:focus-visible {
+    box-shadow: 0 0 0 2px rgba(0, 204, 255, 0.45);
 }
 
 .search-filter-controls {
@@ -965,21 +1000,26 @@ body {
 }
 
 .search-filter-group {
+    position: relative;
     display: inline-flex;
     flex-direction: row;
     align-items: center;
-    gap: 0.35rem;
-    height: 2rem;
-    padding: 0 0.5rem 0 0.625rem;
-    border: 1px solid rgba(51, 65, 85, 0.85);
-    border-radius: 8px;
-    background: rgba(17, 24, 39, 0.9);
-    transition: border-color 0.16s ease, box-shadow 0.16s ease;
+    height: 34px;
+    padding: 0 0.55rem 0 0.7rem;
+    border: 1px solid rgba(148, 163, 184, 0.18);
+    border-radius: 9px;
+    background: rgba(15, 23, 38, 0.85);
+    transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.search-filter-group:hover {
+    border-color: rgba(148, 163, 184, 0.34);
+    background: rgba(22, 33, 52, 0.92);
 }
 
 .search-filter-group.is-active {
-    border-color: rgba(0, 204, 255, 0.55);
-    background: rgba(0, 204, 255, 0.08);
+    border-color: rgba(0, 204, 255, 0.5);
+    background: rgba(0, 204, 255, 0.1);
 }
 
 .search-filter-group:focus-within {
@@ -987,22 +1027,44 @@ body {
     box-shadow: 0 0 0 2px rgba(0, 204, 255, 0.16);
 }
 
+.search-filter-group.is-hidden,
+.search-filter-reset.is-hidden,
+.search-active-chips.is-hidden {
+    display: none !important;
+}
+
 .search-filter-group label {
     font-size: 0.75rem;
-    color: #94a3b8;
+    font-weight: 500;
+    color: #7c93b0;
     white-space: nowrap;
     user-select: none;
 }
 
+.search-filter-group.is-active label {
+    color: #67e8f9;
+}
+
+.search-filter-divider {
+    width: 1px;
+    height: 12px;
+    margin: 0 0.45rem;
+    background: rgba(148, 163, 184, 0.22);
+    flex-shrink: 0;
+}
+
 .search-filter-group select {
+    appearance: none;
+    -webkit-appearance: none;
     height: 100%;
-    min-width: 72px;
-    max-width: 165px;
+    min-width: 66px;
+    max-width: 170px;
     border: 0;
     background: transparent;
-    color: #e5e7eb;
-    padding: 0 0.25rem 0 0.1rem;
+    color: #e6eef9;
+    padding: 0 1.25rem 0 0;
     font-size: 0.8125rem;
+    font-weight: 500;
     cursor: pointer;
     color-scheme: dark;
 }
@@ -1016,23 +1078,104 @@ body {
     outline: none;
 }
 
-.search-filter-reset {
-    height: 2rem;
-    padding: 0 0.7rem;
-    border: 1px solid rgba(148, 163, 184, 0.28);
-    border-radius: 8px;
-    background: rgba(30, 41, 59, 0.75);
+.search-filter-chevron {
+    position: absolute;
+    right: 0.5rem;
+    width: 14px;
+    height: 14px;
+    color: #7c93b0;
+    pointer-events: none;
+    transition: color 0.16s ease, transform 0.16s ease;
+}
+
+.search-filter-group:hover .search-filter-chevron,
+.search-filter-group.is-active .search-filter-chevron {
     color: #cbd5e1;
-    font-size: 0.75rem;
+}
+
+.search-filter-reset {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    height: 34px;
+    padding: 0 0.72rem;
+    border: 1px solid rgba(148, 163, 184, 0.2);
+    border-radius: 9px;
+    background: rgba(30, 41, 59, 0.58);
+    color: #cbd5e1;
+    font-size: 0.78rem;
+    font-weight: 500;
     cursor: pointer;
     transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease;
     white-space: nowrap;
 }
 
+.search-filter-reset-icon {
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+}
+
 .search-filter-reset:hover {
     color: #ffffff;
     border-color: rgba(0, 204, 255, 0.45);
-    background: rgba(0, 204, 255, 0.16);
+    background: rgba(0, 204, 255, 0.14);
+}
+
+.search-filter-reset:focus {
+    outline: none;
+}
+
+.search-filter-reset:focus-visible {
+    box-shadow: 0 0 0 2px rgba(0, 204, 255, 0.45);
+}
+
+.search-active-chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+    padding-top: 0.55rem;
+    border-top: 1px solid rgba(148, 163, 184, 0.11);
+}
+
+.search-active-chips-label {
+    font-size: 0.72rem;
+    color: #64748b;
+    margin-right: 0.15rem;
+    user-select: none;
+}
+
+.search-active-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    height: 24px;
+    padding: 0 0.55rem;
+    border-radius: 999px;
+    border: 1px solid rgba(0, 204, 255, 0.35);
+    background: rgba(0, 204, 255, 0.1);
+    color: #bae6fd;
+    font-size: 0.75rem;
+    line-height: 1;
+    cursor: pointer;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.search-active-chip svg {
+    width: 11px;
+    height: 11px;
+    opacity: 0.75;
+}
+
+.search-active-chip:hover {
+    background: rgba(0, 204, 255, 0.2);
+    border-color: rgba(0, 204, 255, 0.6);
+    color: #ffffff;
+}
+
+.search-active-chip:hover svg {
+    opacity: 1;
 }
 
 .search-load-more {
@@ -1063,11 +1206,13 @@ body {
     }
 
     .search-filter-toolbar {
-        display: flex;
+        padding: 0.55rem;
+    }
+
+    .search-toolbar-main {
         flex-direction: column;
         align-items: stretch;
         gap: 0.5rem;
-        padding: 0.55rem;
     }
 
     .search-sort-segment {
@@ -1078,7 +1223,7 @@ body {
 
     .search-sort-pill {
         text-align: center;
-        padding: 0.35rem 0.4rem;
+        padding: 0 0.4rem;
     }
 
     .search-filter-controls {
@@ -1090,7 +1235,7 @@ body {
     .search-filter-group {
         min-width: 0;
         width: 100%;
-        padding: 0 0.45rem;
+        padding: 0 0.5rem 0 0.55rem;
     }
 
     .search-filter-group select {
@@ -1104,6 +1249,7 @@ body {
     .search-filter-reset {
         grid-column: 1 / -1;
         width: 100%;
+        justify-content: center;
     }
 
     #searchResultsCount {

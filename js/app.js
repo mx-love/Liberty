@@ -1251,6 +1251,18 @@ function resetSearchFilters() {
     applySearchFilters(true);
 }
 
+function removeSearchFilter(filterKey) {
+    if (filterKey === 'sort') {
+        searchResultFilters.sort = 'relevance';
+    } else if (filterKey === 'type' || filterKey === 'source' || filterKey === 'year') {
+        searchResultFilters[filterKey] = 'all';
+    } else {
+        return;
+    }
+    lastToolbarSignature = '';
+    applySearchFilters(true);
+}
+
 function setSearchSortMode(mode) {
     if (!['relevance', 'latest', 'source'].includes(mode)) return;
     if (searchResultFilters.sort === mode) return;
@@ -1259,9 +1271,156 @@ function setSearchSortMode(mode) {
     applySearchFilters(true);
 }
 
+function syncSearchSortThumb(toolbar) {
+    if (!toolbar) return;
+    const segment = toolbar.querySelector('.search-sort-segment');
+    const thumb = toolbar.querySelector('.search-sort-thumb');
+    const activeBtn = toolbar.querySelector('.search-sort-pill.active');
+    if (!segment || !thumb || !activeBtn) return;
+
+    const positionThumb = () => {
+        const width = activeBtn.offsetWidth;
+        const left = activeBtn.offsetLeft;
+        if (width > 0) {
+            thumb.style.width = `${width}px`;
+            thumb.style.transform = `translateX(${left}px)`;
+            thumb.style.opacity = '1';
+        }
+    };
+
+    positionThumb();
+    if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(positionThumb);
+    }
+}
+
+function syncSelectOptionsIncrementally(selectEl, defaultLabel, items, selectedValue, force = false) {
+    if (!selectEl) return;
+    const isFocused = document.activeElement === selectEl;
+    const optionSignature = `${defaultLabel}|${items.map(i => `${i.key}:${i.label}:${i.count}`).join('|')}`;
+
+    if (force || (!isFocused && selectEl.dataset.optionSignature !== optionSignature)) {
+        const optionsHtml = [
+            `<option value="all">${escapeHtml(defaultLabel)}</option>`,
+            ...items.map(item => (
+                `<option value="${escapeHtml(item.key)}">${escapeHtml(item.label)} (${item.count})</option>`
+            )),
+        ].join('');
+        selectEl.innerHTML = optionsHtml;
+        selectEl.dataset.optionSignature = optionSignature;
+    }
+
+    if (selectEl.value !== selectedValue) {
+        selectEl.value = selectedValue;
+    }
+}
+
+function mountSearchFilterToolbarSkeleton(toolbar) {
+    if (!toolbar || toolbar.dataset.initialized === 'true') return;
+    toolbar.dataset.initialized = 'true';
+
+    const sortItems = [
+        { key: 'relevance', label: '相关优先' },
+        { key: 'latest', label: '最新优先' },
+        { key: 'source', label: '来源优先' },
+    ];
+    const chevronSvg = `
+        <svg class="search-filter-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4.25 6.25L8 10L11.75 6.25" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+    `;
+
+    toolbar.innerHTML = `
+        <div class="search-toolbar-main">
+            <div class="search-sort-segment" role="group" aria-label="排序方式">
+                <span class="search-sort-thumb" aria-hidden="true"></span>
+                ${sortItems.map(item => `
+                    <button type="button"
+                            class="search-sort-pill"
+                            data-sort="${item.key}"
+                            aria-pressed="false">${item.label}</button>
+                `).join('')}
+            </div>
+            <div class="search-filter-controls">
+                <div class="search-filter-group" data-filter-group="type">
+                    <label for="searchTypeFilter">类型</label>
+                    <span class="search-filter-divider" aria-hidden="true"></span>
+                    <select id="searchTypeFilter" aria-label="按类型筛选">
+                        <option value="all">全部</option>
+                    </select>
+                    ${chevronSvg}
+                </div>
+                <div class="search-filter-group" data-filter-group="source">
+                    <label for="searchSourceFilter">来源</label>
+                    <span class="search-filter-divider" aria-hidden="true"></span>
+                    <select id="searchSourceFilter" aria-label="按来源筛选">
+                        <option value="all">全部来源</option>
+                    </select>
+                    ${chevronSvg}
+                </div>
+                <div class="search-filter-group" data-filter-group="year">
+                    <label for="searchYearFilter">年份</label>
+                    <span class="search-filter-divider" aria-hidden="true"></span>
+                    <select id="searchYearFilter" aria-label="按年份筛选">
+                        <option value="all">全部年份</option>
+                    </select>
+                    ${chevronSvg}
+                </div>
+                <button type="button" class="search-filter-reset is-hidden" id="searchFilterResetBtn" title="重置所有筛选条件">
+                    <svg class="search-filter-reset-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <path d="M3.5 8a4.5 4.5 0 1 1 1.15 3.01M3.5 11.5V8H7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                    <span>重置</span>
+                </button>
+            </div>
+        </div>
+        <div class="search-active-chips is-hidden" id="searchActiveChips" aria-label="当前筛选条件"></div>
+    `;
+
+    // 事件委托：排序分段按钮与已选筛选标签
+    toolbar.addEventListener('click', (event) => {
+        const sortBtn = event.target?.closest?.('.search-sort-pill[data-sort]');
+        if (sortBtn) {
+            setSearchSortMode(sortBtn.dataset.sort);
+            return;
+        }
+        const resetBtn = event.target?.closest?.('#searchFilterResetBtn');
+        if (resetBtn) {
+            resetSearchFilters();
+            return;
+        }
+        const chipBtn = event.target?.closest?.('.search-active-chip[data-remove-filter]');
+        if (chipBtn) {
+            removeSearchFilter(chipBtn.dataset.removeFilter);
+        }
+    });
+
+    toolbar.querySelector('#searchTypeFilter')?.addEventListener('change', (event) => {
+        searchResultFilters.type = event.target.value;
+        lastToolbarSignature = '';
+        applySearchFilters(true);
+    });
+    toolbar.querySelector('#searchSourceFilter')?.addEventListener('change', (event) => {
+        searchResultFilters.source = event.target.value;
+        lastToolbarSignature = '';
+        applySearchFilters(true);
+    });
+    toolbar.querySelector('#searchYearFilter')?.addEventListener('change', (event) => {
+        searchResultFilters.year = event.target.value;
+        lastToolbarSignature = '';
+        applySearchFilters(true);
+    });
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('resize', () => syncSearchSortThumb(toolbar));
+    }
+}
+
 function renderSearchFilterToolbar(force = false) {
     const toolbar = ensureSearchFilterToolbar();
     if (!toolbar) return;
+
+    mountSearchFilterToolbarSkeleton(toolbar);
 
     const basePool = getBaseSearchPool();
     const types = getTypeFilterOptions(basePool);
@@ -1286,90 +1445,82 @@ function renderSearchFilterToolbar(force = false) {
         years: years.map(y => `${y.key}:${y.count}`),
     });
 
-    // 渐进加载期间若选项未变或用户正聚焦筛选框，避免打断下拉选择
-    const activeInsideToolbar = document.activeElement && toolbar.contains(document.activeElement);
-    if (!force && (signature === lastToolbarSignature || activeInsideToolbar)) {
+    if (!force && signature === lastToolbarSignature) {
         return;
     }
     lastToolbarSignature = signature;
 
-    const sortItems = [
-        { key: 'relevance', label: '相关优先' },
-        { key: 'latest', label: '最新优先' },
-        { key: 'source', label: '来源优先' },
+    // 1. 增量同步排序分段按钮（永远立即响应点击，绝不被焦点守卫拦截）
+    const sortButtons = toolbar.querySelectorAll('.search-sort-pill[data-sort]');
+    sortButtons.forEach((btn) => {
+        const isActive = btn.dataset.sort === searchResultFilters.sort;
+        btn.classList.toggle('active', isActive);
+        btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    });
+    syncSearchSortThumb(toolbar);
+
+    // 2. 增量同步三组动态下拉筛选框（仅跳过用户正展开的那单个 <select> 的选项重建）
+    const groupConfigs = [
+        { key: 'type', selectId: '#searchTypeFilter', defaultLabel: '全部', items: types, value: searchResultFilters.type },
+        { key: 'source', selectId: '#searchSourceFilter', defaultLabel: '全部来源', items: sources, value: searchResultFilters.source },
+        { key: 'year', selectId: '#searchYearFilter', defaultLabel: '全部年份', items: years, value: searchResultFilters.year },
     ];
-    const sortButtons = sortItems.map(item => `
-        <button type="button"
-                class="search-sort-pill ${searchResultFilters.sort === item.key ? 'active' : ''}"
-                data-sort="${item.key}"
-                onclick="setSearchSortMode('${item.key}')">${item.label}</button>
-    `).join('');
-
-    const typeOptions = types
-        .map(t => `<option value="${escapeHtml(t.key)}" ${searchResultFilters.type === t.key ? 'selected' : ''}>${escapeHtml(t.label)} (${t.count})</option>`)
-        .join('');
-    const sourceOptions = sources
-        .map(source => `<option value="${escapeHtml(source.key)}" ${searchResultFilters.source === source.key ? 'selected' : ''}>${escapeHtml(source.label)} (${source.count})</option>`)
-        .join('');
-    const yearOptions = years
-        .map(y => `<option value="${escapeHtml(y.key)}" ${searchResultFilters.year === y.key ? 'selected' : ''}>${escapeHtml(y.label)} (${y.count})</option>`)
-        .join('');
-
-    const hasActiveFilter = searchResultFilters.type !== 'all'
-        || searchResultFilters.source !== 'all'
-        || searchResultFilters.year !== 'all'
-        || searchResultFilters.sort !== 'relevance';
-
-    toolbar.innerHTML = `
-        <div class="search-sort-segment" role="group" aria-label="排序方式">
-            ${sortButtons}
-        </div>
-        <div class="search-filter-controls">
-            ${types.length > 0 ? `
-            <div class="search-filter-group ${searchResultFilters.type !== 'all' ? 'is-active' : ''}">
-                <label for="searchTypeFilter">类型</label>
-                <select id="searchTypeFilter">
-                    <option value="all" ${searchResultFilters.type === 'all' ? 'selected' : ''}>全部</option>
-                    ${typeOptions}
-                </select>
-            </div>` : ''}
-            ${sources.length > 0 ? `
-            <div class="search-filter-group ${searchResultFilters.source !== 'all' ? 'is-active' : ''}">
-                <label for="searchSourceFilter">来源</label>
-                <select id="searchSourceFilter">
-                    <option value="all" ${searchResultFilters.source === 'all' ? 'selected' : ''}>全部来源</option>
-                    ${sourceOptions}
-                </select>
-            </div>` : ''}
-            ${years.length > 0 ? `
-            <div class="search-filter-group ${searchResultFilters.year !== 'all' ? 'is-active' : ''}">
-                <label for="searchYearFilter">年份</label>
-                <select id="searchYearFilter">
-                    <option value="all" ${searchResultFilters.year === 'all' ? 'selected' : ''}>全部年份</option>
-                    ${yearOptions}
-                </select>
-            </div>` : ''}
-            ${hasActiveFilter ? `
-            <button type="button" class="search-filter-reset" onclick="resetSearchFilters()" title="重置所有筛选条件">重置</button>
-            ` : ''}
-        </div>
-    `;
-
-    document.getElementById('searchTypeFilter')?.addEventListener('change', event => {
-        searchResultFilters.type = event.target.value;
-        lastToolbarSignature = '';
-        applySearchFilters(true);
+    groupConfigs.forEach(({ key, selectId, defaultLabel, items, value }) => {
+        const groupEl = toolbar.querySelector(`[data-filter-group="${key}"]`);
+        const selectEl = toolbar.querySelector(selectId);
+        if (!groupEl || !selectEl) return;
+        const visible = items.length > 0;
+        groupEl.classList.toggle('is-hidden', !visible);
+        groupEl.classList.toggle('is-active', value !== 'all');
+        if (visible) {
+            syncSelectOptionsIncrementally(selectEl, defaultLabel, items, value, force);
+        }
     });
-    document.getElementById('searchSourceFilter')?.addEventListener('change', event => {
-        searchResultFilters.source = event.target.value;
-        lastToolbarSignature = '';
-        applySearchFilters(true);
-    });
-    document.getElementById('searchYearFilter')?.addEventListener('change', event => {
-        searchResultFilters.year = event.target.value;
-        lastToolbarSignature = '';
-        applySearchFilters(true);
-    });
+
+    // 3. 同步重置按钮与已选筛选微胶囊
+    const activeChips = [];
+    if (searchResultFilters.type !== 'all') {
+        const match = types.find(t => t.key === searchResultFilters.type);
+        activeChips.push({ key: 'type', label: `类型：${match ? match.label : searchResultFilters.type}` });
+    }
+    if (searchResultFilters.source !== 'all') {
+        const match = sources.find(s => s.key === searchResultFilters.source);
+        activeChips.push({ key: 'source', label: `来源：${match ? match.label : searchResultFilters.source}` });
+    }
+    if (searchResultFilters.year !== 'all') {
+        const match = years.find(y => y.key === searchResultFilters.year);
+        activeChips.push({ key: 'year', label: `年份：${match ? match.label : searchResultFilters.year}` });
+    }
+
+    const hasAnyNonDefault = activeChips.length > 0 || searchResultFilters.sort !== 'relevance';
+    const resetBtn = toolbar.querySelector('#searchFilterResetBtn');
+    if (resetBtn) {
+        resetBtn.classList.toggle('is-hidden', !hasAnyNonDefault);
+    }
+
+    const chipsContainer = toolbar.querySelector('#searchActiveChips');
+    if (chipsContainer) {
+        if (activeChips.length === 0) {
+            chipsContainer.classList.add('is-hidden');
+            chipsContainer.innerHTML = '';
+        } else {
+            chipsContainer.classList.remove('is-hidden');
+            chipsContainer.innerHTML = `
+                <span class="search-active-chips-label">已选筛选</span>
+                ${activeChips.map(chip => `
+                    <button type="button"
+                            class="search-active-chip"
+                            data-remove-filter="${chip.key}"
+                            title="移除「${escapeHtml(chip.label)}」">
+                        <span>${escapeHtml(chip.label)}</span>
+                        <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                            <path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                        </svg>
+                    </button>
+                `).join('')}
+            `;
+        }
+    }
 }
 
 function getFilteredSearchResults() {
