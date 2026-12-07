@@ -125,12 +125,7 @@ div.player-loading-text {
 
 /* Fix for Chrome-specific issues */
 @media screen and (-webkit-min-device-pixel-ratio: 0) {
-    .art-video-player video {
-        transform: translateZ(0) !important;
-        will-change: transform !important;
-    }
-
-    /* Force visibility of video element */
+    /* Force visibility of video element without blocking hardware Direct Composition overlay */
     .art-video-player.art-playing video {
         visibility: visible !important;
         opacity: 1 !important;

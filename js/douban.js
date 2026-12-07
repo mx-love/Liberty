@@ -78,6 +78,8 @@ let doubanMovieTvCurrentSwitch = 'movie';
 let doubanCurrentTag = '热门';
 let doubanPageStart = 0;
 const doubanPageSize = 16; // 一次显示的项目数量
+let doubanToggleBound = false;
+let doubanSwitchBound = false;
 
 // 初始化豆瓣功能
 function initDouban() {
@@ -95,23 +97,26 @@ function initDouban() {
             toggleDot.classList.add('translate-x-6');
         }
         
-        // 添加事件监听
-        doubanToggle.addEventListener('change', function(e) {
-            const isChecked = e.target.checked;
-            localStorage.setItem('doubanEnabled', isChecked);
-            
-            // 更新开关外观
-            if (isChecked) {
-                toggleBg.classList.add('bg-pink-600');
-                toggleDot.classList.add('translate-x-6');
-            } else {
-                toggleBg.classList.remove('bg-pink-600');
-                toggleDot.classList.remove('translate-x-6');
-            }
-            
-            // 更新显示状态
-            updateDoubanVisibility();
-        });
+        // 添加事件监听（幂等防重入，避免密码验证后重复绑定）
+        if (!doubanToggleBound) {
+            doubanToggleBound = true;
+            doubanToggle.addEventListener('change', function(e) {
+                const isChecked = e.target.checked;
+                localStorage.setItem('doubanEnabled', isChecked);
+                
+                // 更新开关外观
+                if (isChecked) {
+                    toggleBg.classList.add('bg-pink-600');
+                    toggleDot.classList.add('translate-x-6');
+                } else {
+                    toggleBg.classList.remove('bg-pink-600');
+                    toggleDot.classList.remove('translate-x-6');
+                }
+                
+                // 更新显示状态
+                updateDoubanVisibility();
+            });
+        }
         
         // 初始更新显示状态
         updateDoubanVisibility();
@@ -287,7 +292,8 @@ function renderDoubanMovieTvSwitch() {
     const movieToggle = document.getElementById('douban-movie-toggle');
     const tvToggle = document.getElementById('douban-tv-toggle');
 
-    if (!movieToggle ||!tvToggle) return;
+    if (!movieToggle || !tvToggle || doubanSwitchBound) return;
+    doubanSwitchBound = true;
 
     movieToggle.addEventListener('click', function() {
         if (doubanMovieTvCurrentSwitch !== 'movie') {

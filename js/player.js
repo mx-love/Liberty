@@ -886,11 +886,35 @@ const DANMU_CONFIG = {
     }
 };
 
-const MAX_DANMAKU = 6666;
+const MAX_DANMAKU = isMobileDevice ? 2400 : 4500;
+const MAX_DANMAKU_PER_SECOND = isMobileDevice ? 4 : 6;
 
 function limitDanmakuList(list = []) {
-    if (!Array.isArray(list)) return [];
-    return list.length > MAX_DANMAKU ? list.slice(0, MAX_DANMAKU) : list;
+    if (!Array.isArray(list) || list.length === 0) return [];
+
+    // 1) 按秒限流：防止热门剧/综艺高能片段瞬间弹幕洪峰撑爆轨道、引起渲染掉帧
+    const secondCounts = new Map();
+    const bucketed = [];
+    for (let i = 0; i < list.length; i += 1) {
+        const item = list[i];
+        const sec = Number.isFinite(Number(item?.time)) ? Math.floor(Number(item.time)) : 0;
+        const count = secondCounts.get(sec) || 0;
+        if (count >= MAX_DANMAKU_PER_SECOND) continue;
+        secondCounts.set(sec, count + 1);
+        bucketed.push(item);
+    }
+
+    if (bucketed.length <= MAX_DANMAKU) {
+        return bucketed;
+    }
+
+    // 2) 全片时间轴均匀抽样：避免简单 slice(0, N) 导致只保留片头、中后段完全无弹幕
+    const sampled = [];
+    const step = bucketed.length / MAX_DANMAKU;
+    for (let i = 0; i < MAX_DANMAKU; i += 1) {
+        sampled.push(bucketed[Math.floor(i * step)]);
+    }
+    return sampled;
 }
 
 function getDanmuBaseUrl() {
@@ -2477,7 +2501,7 @@ function initializePageContent() {
     }
 
     // 设置页面标题
-    document.title = currentVideoTitle + ' - LibreTV播放器';
+    document.title = currentVideoTitle + ' - Liberty 播放器';
     document.getElementById('videoTitle').textContent = currentVideoTitle;
 
 
@@ -3569,6 +3593,9 @@ class VideoPlayer {
     }
 
     enableNoSleepFallback() {
+        // 桌面端浏览器原生视频播放已具备防息屏能力，禁止额外创建隐藏 H.264 循环视频争抢硬件解码器
+        if (!isMobileDevice) return;
+
         if (this.wakeLock.noSleepVideo) {
             if (this.wakeLock.noSleepVideo.paused) {
                 this.wakeLock.noSleepVideo.play().catch(() => {});
@@ -3869,7 +3896,7 @@ function initPlayerInternal(videoUrl, ownership) {
         subtitleOffset: false,
         miniProgressBar: true,
         mutex: true,
-        backdrop: true,
+        backdrop: false,
         playsInline: true,
         autoPlayback: false,
         airplay: true,
@@ -4017,119 +4044,50 @@ function initPlayerInternal(videoUrl, ownership) {
                     recordPlayerTelemetry(hlsOwnership, 'level-switched', { level: data?.level ?? null });
                 });
 
+                const loadingOverlayEl = document.getElementById('player-loading');
+                const errorOverlayEl = document.getElementById('error');
+                const hideLoadingOverlay = () => {
+                    if (loadingOverlayEl && loadingOverlayEl.style.display !== 'none') {
+                        loadingOverlayEl.style.display = 'none';
+                    }
+                };
+                const hideErrorOverlay = () => {
+                    if (errorOverlayEl && errorOverlayEl.style.display !== 'none') {
+                        errorOverlayEl.style.display = 'none';
+                    }
+                };
+
                 // 监听视频播放事件
                 videoPlayer.addEventListener(video, 'playing', function () {
                     playbackStarted = true;
-                    document.getElementById('player-loading').style.display = 'none';
-                    document.getElementById('error').style.display = 'none';
+                    hideLoadingOverlay();
+                    hideErrorOverlay();
                 });
 
-                // 监听视频进度事件
+                // 监听视频进度事件（热路径：避免每 250ms 无条件写入 DOM style）
                 videoPlayer.addEventListener(video, 'timeupdate', function () {
                     if (video.currentTime > 1) {
-                        // 视频进度超过1秒，隐藏错误（如果存在）
-                        document.getElementById('error').style.display = 'none';
+                        hideErrorOverlay();
                     }
                 });
 
                 hls.loadSource(url);
                 hls.attachMedia(video);
 
-                // ============================================
-				// 🎬 YouTube 风格的智能缓冲管理
-				// 策略：只清理用户不会再看的内容
-				// ============================================
-				// 🔥 使用 videoPlayer 实例的缓冲管理状态
-				const bufferState = videoPlayer.hlsBufferState;
+                // 缓冲回收完全交由 HLS.js 原生 backBufferLength 统一管理音视频轨道，避免手动单轨 flush 造成音画失步与卡顿
 
-				// 监听暂停事件
-				const pauseHandler = () => {
-					bufferState.pauseStartTime = Date.now();
-				};
-				videoPlayer.addEventListener(video, 'pause', pauseHandler);
-
-				// 监听播放事件
-				const playHandler = () => {
-					bufferState.pauseStartTime = 0;
-				};
-				videoPlayer.addEventListener(video, 'play', playHandler);
-
-				videoPlayer.addHlsEventListener(hls, Hls.Events.FRAG_BUFFERED, () => {
-					const now = Date.now();
-
-					// 每 5 分钟检查一次（降低检查频率）
-					if (now - bufferState.lastBufferCheck < 300000) return;
-					bufferState.lastBufferCheck = now;
-
-					if (!hls.media || hls.media.buffered.length === 0) return;
-
-					const buffered = hls.media.buffered.end(hls.media.buffered.length - 1);
-					const current = hls.media.currentTime;
-					const bufferAhead = buffered - current;
-
-					try {
-						// ============================================
-						// 🎯 策略 1：暂停超过 5 分钟，清理 10 分钟前的内容
-						// ============================================
-						if (hls.media.paused && bufferState.pauseStartTime > 0) {
-							const pauseDuration = now - bufferState.pauseStartTime;
-
-							if (pauseDuration > 5 * 60 * 1000 && bufferAhead > 600) {
-								const cleanEnd = Math.max(0, current - 600);
-
-								if (cleanEnd > 0 && now - bufferState.lastCleanupTime > 5 * 60 * 1000) {
-									// ✅ 静默清理
-									hls.trigger(Hls.Events.BUFFER_FLUSHING, {
-										startOffset: 0,
-										endOffset: cleanEnd,
-										type: 'video'
-									});
-
-									bufferState.lastCleanupTime = now;
-								}
-							}
-						}
-
-						// ============================================
-						// 🎯 策略 2：内存严重不足时（85%+）才清理
-						// ============================================
-						if (performance.memory) {
-							const memoryUsage = performance.memory.usedJSHeapSize / performance.memory.jsHeapSizeLimit;
-
-							if (memoryUsage > 0.85 && bufferAhead > 300) {
-								const cleanEnd = Math.max(0, current - 180);
-
-								if (cleanEnd > 0) {
-									// ✅ 静默清理
-									hls.trigger(Hls.Events.BUFFER_FLUSHING, {
-										startOffset: 0,
-										endOffset: cleanEnd,
-										type: 'video'
-									});
-
-									bufferState.lastCleanupTime = now;
-								}
-							}
-						}
-
-					} catch (e) {
-						// 静默失败
-					}
-				});
-
-                // enable airplay, from https://github.com/video-dev/hls.js/issues/5989
-                // 检查是否已存在source元素，如果存在则更新，不存在则创建
-                let sourceElement = video.querySelector('source');
-                if (sourceElement) {
-                    // 更新现有source元素的URL
-                    sourceElement.src = videoUrl;
-                } else {
-                    // 创建新的source元素
-                    sourceElement = document.createElement('source');
-                    sourceElement.src = videoUrl;
-                    video.appendChild(sourceElement);
+                // 仅在 Safari / iOS 环境下注入 AirPlay <source>，避免干扰 Chromium/Firefox 的 MSE <video>
+                if (isWebkit || isIOSDevice) {
+                    let sourceElement = video.querySelector('source');
+                    if (sourceElement) {
+                        sourceElement.src = url;
+                    } else {
+                        sourceElement = document.createElement('source');
+                        sourceElement.src = url;
+                        video.appendChild(sourceElement);
+                    }
+                    video.disableRemotePlayback = false;
                 }
-                video.disableRemotePlayback = false;
 
                 videoPlayer.addHlsEventListener(hls, Hls.Events.MANIFEST_PARSED, function () {
                     if (!isCurrentPlayerLifecycle(hlsOwnership) || currentHls !== hls) return;
@@ -4271,7 +4229,7 @@ function initPlayerInternal(videoUrl, ownership) {
                         ...window.LibertyUtils?.playbackTelemetry?.fragmentMetrics?.(data),
                         bufferSeconds: window.LibertyUtils?.playbackTelemetry?.bufferSeconds?.(video) || 0,
                     });
-                    document.getElementById('player-loading').style.display = 'none';
+                    hideLoadingOverlay();
                     videoPlayer?.startupBuffer?.progress();
                 });
 
@@ -4279,7 +4237,7 @@ function initPlayerInternal(videoUrl, ownership) {
                 videoPlayer.addHlsEventListener(hls, Hls.Events.LEVEL_LOADED, function (event, data) {
                     if (!isCurrentPlayerLifecycle(hlsOwnership) || currentHls !== hls) return;
                     videoPlayer?.startupBuffer?.setLive(Boolean(data?.details?.live));
-                    document.getElementById('player-loading').style.display = 'none';
+                    hideLoadingOverlay();
                     videoPlayer?.startupBuffer?.progress();
                 });
             }
@@ -4429,27 +4387,10 @@ function initPlayerInternal(videoUrl, ownership) {
 		// ============================================
 		let lastSeekTime = 0;
 
-		videoPlayer.addArtEventListener(art, 'seek', (currentTime) => {
+		videoPlayer.addArtEventListener(art, 'seek', () => {
 			const now = Date.now();
 
-			// 1️⃣ Netflix 风格：激进清理旧缓冲
-			if (currentHls && currentHls.media) {
-				const cleanEnd = Math.max(0, currentTime - 180); // 清理 3 分钟前
-
-				if (cleanEnd > 5) {
-					try {
-						currentHls.trigger(Hls.Events.BUFFER_FLUSHING, {
-							startOffset: 0,
-							endOffset: cleanEnd,
-							type: 'video'
-						});
-					} catch (e) {
-						// 静默失败
-					}
-				}
-			}
-
-			// 2️⃣ 弹幕智能防抖同步
+			// 弹幕智能防抖同步（后向缓冲由 HLS.js 原生 backBufferLength 同步管理音视频双轨）
 			const timeSinceLastSeek = now - lastSeekTime;
 			const debounceDelay = timeSinceLastSeek < 500 ? 300 : 100;
 
@@ -4771,9 +4712,8 @@ function initPlayerInternal(videoUrl, ownership) {
     }
 
     window.LibertyDebug.log('✅ 播放器初始化完成');
-// 🔥 输出初始化后的状态
-    if (videoPlayer) {
-        setTimeout(() => videoPlayer.logStatus(), 1000);
+    if (videoPlayer && window.LibertyDebug?.enabled?.()) {
+        setTimeout(() => videoPlayer?.logStatus?.(), 1000);
     }
 }
 
