@@ -247,13 +247,59 @@ test('browser proxy auth uses capability parameters rather than password hash qu
 test('DANMU_API_BASE and real tokens are absent from browser proxy code', () => {
   const source = readFileSync(new URL('../js/proxy-auth.js', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /DANMU_API_BASE|example-token|Authorization:\s*Bearer/u);
+});
 
-  const deploymentAdapters = [
-    readFileSync(new URL('../api/proxy/[...path].mjs', import.meta.url), 'utf8'),
-    readFileSync(new URL('../netlify/functions/proxy.mjs', import.meta.url), 'utf8'),
-  ].join('\n');
-  assert.match(deploymentAdapters, /functions\/proxy/u);
-  assert.doesNotMatch(deploymentAdapters, /authHash|serverPasswordHash|processM3u8|CACHE_TTL/u);
+test('public domain starting with fc/fd/fe8 is not misclassified as private IPv6', async () => {
+  const target = 'https://fc2-media.example.test/api.php/provide/vod?ac=videolist';
+  const env = { ...ENV, PROXY_ALLOWED_ORIGINS: 'https://fc2-media.example.test' };
+  const response = await callProxy({
+    target,
+    env,
+    fetchImpl: async () => Response.json({ list: [{ vod_id: 9 }] }),
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { list: [{ vod_id: 9 }] });
+});
+
+test('proxy-token supports batched capability issuance with same-origin headers', async () => {
+  const cookie = await login();
+  const targetA = `${ALLOWED_ORIGIN}/api.php/provide/vod?wd=a`;
+  const targetB = `${ALLOWED_ORIGIN}/api.php/provide/vod?wd=b`;
+  const blocked = 'https://attacker.example/secret';
+
+  const tokenResp = await issueToken({
+    env: ENV,
+    request: new Request('https://liberty.example.test/api/proxy-token', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+      },
+      body: JSON.stringify({
+        targets: [
+          { target: targetA, method: 'GET' },
+          { target: targetB, method: 'GET' },
+          { target: blocked, method: 'GET' },
+        ],
+      }),
+    }),
+  });
+  assert.equal(tokenResp.status, 200);
+  assert.equal(tokenResp.headers.get('access-control-allow-origin'), null);
+  const payload = await tokenResp.json();
+  assert.equal(payload.success, true);
+  assert.equal(payload.capabilities[targetA].ok, true);
+  assert.equal(payload.capabilities[targetB].ok, true);
+  assert.equal(payload.capabilities[blocked].ok, false);
+  assert.equal(payload.capabilities[blocked].error, 'target_not_allowed');
+
+  const proxyResp = await callProxy({
+    target: targetA,
+    token: payload.capabilities[targetA],
+    fetchImpl: async () => Response.json({ ok: 'batch' }),
+  });
+  assert.equal(proxyResp.status, 200);
+  assert.deepEqual(await proxyResp.json(), { ok: 'batch' });
 });
 
 async function assertRejectedTarget(target, env = ENV) {

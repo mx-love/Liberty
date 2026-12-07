@@ -39,7 +39,18 @@ test('TOKEN route is preserved for every slash combination', () => {
   }
 });
 
-test('production /api/danmu proxy preserves TOKEN route and query', async () => {
+test('production /api/danmu proxy requires session when PASSWORD is set and preserves TOKEN route', async () => {
+  const password = 'test-password';
+  const unauthResp = await onApiDanmuRequest(context({
+    env: { DANMU_API_BASE: EXAMPLE_BASE, PASSWORD: password },
+  }));
+  assert.equal(unauthResp.status, 401);
+  assert.deepEqual(await bodyJson(unauthResp), {
+    success: false,
+    error: 'danmu_unauthorized',
+  });
+
+  const session = await issueBrowserSession({ PASSWORD: password });
   let calledUrl = '';
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (url) => {
@@ -47,7 +58,12 @@ test('production /api/danmu proxy preserves TOKEN route and query', async () => 
       return Response.json({ animes: [] });
   };
   try {
-    const response = await onApiDanmuRequest(context());
+    const response = await onApiDanmuRequest(context({
+      request: request('/api/danmu/api/v2/search/anime?keyword=test', {
+        headers: { Cookie: `liberty_session=${session.token}` },
+      }),
+      env: { DANMU_API_BASE: EXAMPLE_BASE, PASSWORD: password },
+    }));
     assert.equal(response.status, 200);
     assert.equal(
       calledUrl,
@@ -56,6 +72,23 @@ test('production /api/danmu proxy preserves TOKEN route and query', async () => 
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('danmu upstream redirect to private address is rejected', async () => {
+  const response = await proxyDanmuUpstream({
+    request: request(),
+    env: { DANMU_API_BASE: EXAMPLE_BASE },
+    path: '/api/v2/search/anime',
+    fetchImpl: async () => new Response(null, {
+      status: 302,
+      headers: { Location: 'http://127.0.0.1:8080/internal' },
+    }),
+  });
+  assert.equal(response.status, 403);
+  assert.deepEqual(await bodyJson(response), {
+    success: false,
+    error: 'danmu_upstream_redirect_not_allowed',
+  });
 });
 
 test('legacy /danmu route uses an HttpOnly session and preserves the upstream TOKEN route', async () => {

@@ -27,7 +27,6 @@ const DEFAULT_ALLOWED_ORIGINS = [
   'https://subocaiji.com',
   'https://api.ukuapi88.com',
   'https://movie.douban.com',
-  'https://www.example.com',
 ];
 
 const MEDIA_EXTENSION_PATTERN = /\.(?:m3u8|mpd|ts|m4s|mp4|m4v|m4a|aac|webm|mkv|avi|mov)(?:$|[?#])/iu;
@@ -54,7 +53,7 @@ function parseConfiguredOrigins(value) {
     });
 }
 
-function isPrivateAddress(hostname) {
+export function isPrivateAddress(hostname) {
   const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/gu, '');
   if (!host) return true;
   if (
@@ -73,7 +72,10 @@ function isPrivateAddress(hostname) {
     if (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) return true;
     if (octets[0] === 0 || octets[0] >= 224) return true;
   }
-  return host.startsWith('fc') || host.startsWith('fd') || /^fe[89ab]/u.test(host);
+  if (host.includes(':')) {
+    return host.startsWith('fc') || host.startsWith('fd') || /^fe[89ab]/u.test(host);
+  }
+  return false;
 }
 
 export function normalizeProxyTarget(value) {
@@ -88,17 +90,18 @@ export function normalizeProxyTarget(value) {
   return target;
 }
 
-export function getAllowedProxyOrigins(env = {}) {
+export function getAllowedProxyOrigins(env = {}, extraOrigins = []) {
   return new Set([
     ...DEFAULT_ALLOWED_ORIGINS,
     ...parseConfiguredOrigins(env.PROXY_ALLOWED_ORIGINS),
+    ...parseConfiguredOrigins(Array.isArray(extraOrigins) ? extraOrigins.join(',') : ''),
   ]);
 }
 
-export function validateProxyTarget(value, env = {}) {
+export function validateProxyTarget(value, env = {}, extraOrigins = []) {
   const target = normalizeProxyTarget(value);
   if (!target) return { ok: false, reason: 'invalid_target' };
-  if (!getAllowedProxyOrigins(env).has(target.origin)) {
+  if (!getAllowedProxyOrigins(env, extraOrigins).has(target.origin)) {
     return { ok: false, reason: 'target_not_allowed' };
   }
   if (MEDIA_EXTENSION_PATTERN.test(target.pathname)) {
@@ -155,10 +158,16 @@ export function createProxyNonce() {
   return base64Url(bytes);
 }
 
-export async function issueProxyCapability({ env, method = 'GET', target, now = Date.now() }) {
+export async function issueProxyCapability({
+  env,
+  method = 'GET',
+  target,
+  now = Date.now(),
+  extraOrigins = [],
+}) {
   const secret = capabilitySecret(env);
   if (!secret) return { ok: false, reason: 'proxy_signing_not_configured' };
-  const validation = validateProxyTarget(target, env);
+  const validation = validateProxyTarget(target, env, extraOrigins);
   if (!validation.ok) return validation;
   const normalizedMethod = String(method || '').toUpperCase();
   if (!['GET', 'HEAD'].includes(normalizedMethod)) return { ok: false, reason: 'method_not_allowed' };
@@ -181,10 +190,11 @@ export async function verifyProxyCapability({
   nonce,
   signature,
   now = Date.now(),
+  extraOrigins = [],
 }) {
   const secret = capabilitySecret(env);
   if (!secret) return { ok: false, reason: 'proxy_signing_not_configured' };
-  const validation = validateProxyTarget(target, env);
+  const validation = validateProxyTarget(target, env, extraOrigins);
   if (!validation.ok) return validation;
   const normalizedMethod = String(method || '').toUpperCase();
   const expiry = Number(expiresAt);
@@ -259,5 +269,12 @@ export function proxyNoStoreHeaders(headers = new Headers()) {
   next.set('Access-Control-Allow-Origin', '*');
   next.set('Access-Control-Allow-Methods', 'GET,HEAD,OPTIONS');
   next.set('Access-Control-Allow-Headers', 'Content-Type,Accept');
+  return next;
+}
+
+export function sameOriginNoStoreHeaders(headers = new Headers()) {
+  const next = new Headers(headers);
+  next.set('Cache-Control', 'no-store');
+  next.set('X-Content-Type-Options', 'nosniff');
   return next;
 }

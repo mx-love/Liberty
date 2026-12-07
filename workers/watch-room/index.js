@@ -1,6 +1,8 @@
 const MAX_MEMBERS = 10;
 const HOST_RECONNECT_GRACE_MS = 45_000;
 const VIEWER_RECONNECT_GRACE_MS = 60_000;
+const INITIAL_ROOM_IDLE_TTL_MS = 10 * 60_000;
+const MAX_INITIAL_MEDIA_BYTES = 48 * 1024;
 const PLAYBACK_CHECKPOINT_MS = 15_000;
 const PARTICIPANT_CHECKPOINT_MS = 60_000;
 const MAX_MESSAGE_BYTES = 32 * 1024;
@@ -361,6 +363,20 @@ export class WatchRoomDurableObject {
             return;
         }
 
+        if (
+            room.status === ROOM_STATUS.WAITING
+            && room.idleExpiresAt
+            && room.idleExpiresAt <= timestamp
+            && !room.participants?.[room.hostId]?.online
+        ) {
+            room.status = ROOM_STATUS.EXPIRED;
+            room.endReason = 'idle_timeout';
+            delete room.idleExpiresAt;
+            await this.writeRoom(room);
+            await this.scheduleNextAlarm(room);
+            return;
+        }
+
         let participantChanged = false;
         for (const [clientId, participant] of Object.entries(room.participants || {})) {
             if (
@@ -431,6 +447,7 @@ export class WatchRoomDurableObject {
         }
         const deadlines = [
             room.hostGraceExpiresAt,
+            room.status === ROOM_STATUS.WAITING ? room.idleExpiresAt : null,
             room.status === ROOM_STATUS.STARTING ? room.startDeadlineAt : null,
             room.status === ROOM_STATUS.STARTING ? room.episodeDeadlineAt : null,
             ...Object.values(room.participants || {}).flatMap((participant) => (
@@ -464,6 +481,17 @@ export class WatchRoomDurableObject {
             return jsonResponse({ success: false, error: 'ROOM_ID_CONFLICT' }, 409);
         }
 
+        if (body.playback && isPlainObject(body.playback)) {
+            const playbackError = validatePlaybackPayload(body.playback);
+            if (playbackError) {
+                return jsonResponse({ success: false, error: 'INVALID_PLAYBACK', message: playbackError }, 400);
+            }
+        }
+        const media = isPlainObject(body.media) ? body.media : {};
+        if (new TextEncoder().encode(JSON.stringify(media)).byteLength > MAX_INITIAL_MEDIA_BYTES) {
+            return jsonResponse({ success: false, error: 'MEDIA_PAYLOAD_TOO_LARGE' }, 413);
+        }
+
         const createdAt = now();
         const hostId = `host_${crypto.randomUUID()}`;
         const hostCredential = generateCredential();
@@ -486,15 +514,17 @@ export class WatchRoomDurableObject {
                     lastSeenAt: createdAt,
                 },
             },
-            media: body.media || {},
+            media,
             playback: normalizeInitialPlayback(body.playback || {}),
             createdAt,
             updatedAt: createdAt,
+            idleExpiresAt: createdAt + INITIAL_ROOM_IDLE_TTL_MS,
             hostDisconnectedAt: null,
             protocolVersion: 2,
         };
 
         await this.writeRoom(room);
+        await this.scheduleNextAlarm(room);
         console.log('[WatchRoomDO] create room', roomId);
 
         return jsonResponse({
@@ -721,6 +751,7 @@ export class WatchRoomDurableObject {
         };
 
         if (role === 'host') {
+            delete room.idleExpiresAt;
             if (room.status === ROOM_STATUS.HOST_DISCONNECTED) {
                 room.status = room.hostResumeStatus || ROOM_STATUS.WAITING;
                 if (room.status === ROOM_STATUS.STARTING) {

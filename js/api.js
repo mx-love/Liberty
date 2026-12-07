@@ -315,9 +315,9 @@ async function fetchJsonDetailPayload(id, sourceCode, customApi = '') {
     const timeoutId = setTimeout(() => controller.abort(), 10000);
 
     try {
-        const proxiedUrl = await window.ProxyAuth?.addAuthToProxyUrl ?
-            await window.ProxyAuth.addAuthToProxyUrl(PROXY_URL + encodeURIComponent(detailUrl)) :
-            PROXY_URL + encodeURIComponent(detailUrl);
+        const proxiedUrl = window.ProxyAuth?.addAuthToProxyUrl
+            ? await window.ProxyAuth.addAuthToProxyUrl(PROXY_URL + encodeURIComponent(detailUrl))
+            : PROXY_URL + encodeURIComponent(detailUrl);
 
         const response = await fetch(proxiedUrl, {
             headers: API_CONFIG.detail.headers,
@@ -344,7 +344,7 @@ async function fetchJsonDetailPayload(id, sourceCode, customApi = '') {
 }
 
 // 改进的API请求处理函数
-async function handleApiRequest(url) {
+async function handleApiRequest(url, externalSignal) {
     const customApi = url.searchParams.get('customApi') || '';
     const customDetail = url.searchParams.get('customDetail') || '';
     const source = url.searchParams.get('source') || 'heimuer';
@@ -365,26 +365,30 @@ async function handleApiRequest(url) {
                 throw new Error('无效的API来源');
             }
 
-            const apiUrl = customApi
-                ? `${customApi}${API_CONFIG.search.path}${encodeURIComponent(searchQuery)}`
-                : `${API_SITES[source].api}${API_CONFIG.search.path}${encodeURIComponent(searchQuery)}`;
+            const baseApiUrl = customApi || API_SITES[source].api;
+            const apiUrl = typeof buildSearchEndpointUrl === 'function'
+                ? buildSearchEndpointUrl(baseApiUrl, searchQuery, 1)
+                : `${baseApiUrl}${API_CONFIG.search.path}${encodeURIComponent(searchQuery)}`;
 
-            // 添加超时处理
+            // 添加超时处理（同时关联外部 AbortSignal）
             const controller = new AbortController();
             const timeoutId = setTimeout(() => controller.abort(), 10000);
+            const onExternalAbort = () => controller.abort(externalSignal.reason);
+            if (externalSignal) {
+                if (externalSignal.aborted) onExternalAbort();
+                else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+            }
 
             try {
                 // 添加鉴权参数到代理URL
-                const proxiedUrl = await window.ProxyAuth?.addAuthToProxyUrl ? 
-                    await window.ProxyAuth.addAuthToProxyUrl(PROXY_URL + encodeURIComponent(apiUrl)) :
-                    PROXY_URL + encodeURIComponent(apiUrl);
+                const proxiedUrl = window.ProxyAuth?.addAuthToProxyUrl
+                    ? await window.ProxyAuth.addAuthToProxyUrl(PROXY_URL + encodeURIComponent(apiUrl))
+                    : PROXY_URL + encodeURIComponent(apiUrl);
 
                 const response = await fetch(proxiedUrl, {
                     headers: API_CONFIG.search.headers,
                     signal: controller.signal
                 });
-
-                clearTimeout(timeoutId);
 
                 if (!response.ok) {
                     throw new Error(`API请求失败: ${response.status}`);
@@ -411,9 +415,11 @@ async function handleApiRequest(url) {
                     code: 200,
                     list: data.list || [],
                 });
-            } catch (fetchError) {
+            } finally {
                 clearTimeout(timeoutId);
-                throw fetchError;
+                if (externalSignal) {
+                    externalSignal.removeEventListener('abort', onExternalAbort);
+                }
             }
         }
 
@@ -740,9 +746,9 @@ async function handleMultipleCustomSearch(searchQuery, customApiUrls) {
             );
 
             // 添加鉴权参数到代理URL
-            const proxiedUrl = await window.ProxyAuth?.addAuthToProxyUrl ? 
-                await window.ProxyAuth.addAuthToProxyUrl(PROXY_URL + encodeURIComponent(fullUrl)) :
-                PROXY_URL + encodeURIComponent(fullUrl);
+            const proxiedUrl = window.ProxyAuth?.addAuthToProxyUrl
+                ? await window.ProxyAuth.addAuthToProxyUrl(PROXY_URL + encodeURIComponent(fullUrl))
+                : PROXY_URL + encodeURIComponent(fullUrl);
 
             const fetchPromise = fetch(proxiedUrl, {
                 headers: API_CONFIG.search.headers
@@ -849,15 +855,23 @@ function shouldHandleLocalApiRequest(pathname) {
         if (requestUrl.origin === window.location.origin && shouldHandleLocalApiRequest(requestUrl.pathname)) {
             if (window.isPasswordProtected && window.isPasswordVerified) {
                 if (window.isPasswordProtected() && !window.isPasswordVerified()) {
-                    return;
+                    return new Response(JSON.stringify({
+                        code: 401,
+                        msg: '未验证访问密码',
+                        list: [],
+                    }), {
+                        status: 401,
+                        headers: {
+                            'Content-Type': 'application/json',
+                        },
+                    });
                 }
             }
             try {
-                const data = await handleApiRequest(requestUrl);
+                const data = await handleApiRequest(requestUrl, init?.signal);
                 return new Response(data, {
                     headers: {
                         'Content-Type': 'application/json',
-                        'Access-Control-Allow-Origin': '*',
                     },
                 });
             } catch (error) {

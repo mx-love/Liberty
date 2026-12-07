@@ -1,8 +1,8 @@
 import {
   issueBrowserSession,
   passwordMatches,
-  proxyNoStoreHeaders,
   readCookie,
+  sameOriginNoStoreHeaders,
   verifyBrowserSession,
 } from '../_lib/proxy-security.js';
 
@@ -12,7 +12,7 @@ const MAX_REQUEST_BYTES = 1024;
 function json(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: proxyNoStoreHeaders(new Headers({
+    headers: sameOriginNoStoreHeaders(new Headers({
       'Content-Type': 'application/json; charset=utf-8',
       ...extraHeaders,
     })),
@@ -25,7 +25,6 @@ function cookieHeader(request, token, maxAge) {
 }
 
 export async function onRequest({ request, env }) {
-  if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: proxyNoStoreHeaders() });
   if (request.method === 'DELETE') {
     return json({ success: true }, 200, {
       'Set-Cookie': cookieHeader(request, '', 0),

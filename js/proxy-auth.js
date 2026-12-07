@@ -1,11 +1,13 @@
 /**
  * Issues short-lived, method/target-bound capabilities for the metadata proxy.
+ * Supports both single and batched issuance to reduce Cloudflare Functions calls.
  * Authentication is carried by an HttpOnly same-origin session cookie. No
  * password verifier or signing secret is exposed to this module or proxy URLs.
  */
 (function () {
     const TOKEN_ENDPOINT = '/api/proxy-token';
     const CAPABILITY_REFRESH_MARGIN_MS = 5000;
+    const MAX_BATCH_SIZE = 20;
     const capabilityCache = new Map();
 
     function getProxyTarget(proxyUrl) {
@@ -27,6 +29,19 @@
         return cached;
     }
 
+    function storeCapability(key, raw) {
+        const capability = {
+            expiresAt: Number(raw?.expiresAt),
+            nonce: String(raw?.nonce || ''),
+            signature: String(raw?.signature || ''),
+        };
+        if (!Number.isSafeInteger(capability.expiresAt) || !capability.nonce || !capability.signature) {
+            return null;
+        }
+        capabilityCache.set(key, capability);
+        return capability;
+    }
+
     async function requestCapability(target, method) {
         const key = `${method}\n${target}`;
         const cached = cachedCapability(key);
@@ -45,16 +60,56 @@
         if (!response.ok || !data.success) {
             throw new Error(data.error || 'Proxy authorization failed');
         }
-        const capability = {
-            expiresAt: Number(data.expiresAt),
-            nonce: String(data.nonce || ''),
-            signature: String(data.signature || ''),
-        };
-        if (!Number.isSafeInteger(capability.expiresAt) || !capability.nonce || !capability.signature) {
+        const capability = storeCapability(key, data);
+        if (!capability) {
             throw new Error('Invalid proxy authorization response');
         }
-        capabilityCache.set(key, capability);
         return capability;
+    }
+
+    async function prefetchProxyCapabilities(proxyUrls, method = 'GET') {
+        if (!Array.isArray(proxyUrls) || proxyUrls.length === 0) return;
+        const normalizedMethod = String(method || 'GET').toUpperCase();
+        const missingTargets = [];
+        const seen = new Set();
+
+        for (const rawUrl of proxyUrls) {
+            const target = rawUrl && rawUrl.startsWith('/proxy/')
+                ? getProxyTarget(rawUrl)
+                : String(rawUrl || '').trim();
+            if (!target || seen.has(target)) continue;
+            seen.add(target);
+            if (cachedCapability(`${normalizedMethod}\n${target}`)) continue;
+            missingTargets.push(target);
+            if (missingTargets.length >= MAX_BATCH_SIZE) break;
+        }
+
+        if (missingTargets.length === 0) return;
+
+        try {
+            const response = await fetch(TOKEN_ENDPOINT, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                credentials: 'same-origin',
+                cache: 'no-store',
+                body: JSON.stringify({
+                    targets: missingTargets.map((target) => ({ target, method: normalizedMethod })),
+                }),
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok || !data.success || !data.capabilities || typeof data.capabilities !== 'object') {
+                return;
+            }
+            for (const [target, item] of Object.entries(data.capabilities)) {
+                if (item && item.ok) {
+                    storeCapability(`${normalizedMethod}\n${target}`, item);
+                }
+            }
+        } catch (error) {
+            // Fall back to per-request capability issuance when batch prefetch fails.
+        }
     }
 
     async function addAuthToProxyUrl(url, method = 'GET') {
@@ -85,6 +140,7 @@
 
     window.ProxyAuth = {
         addAuthToProxyUrl,
+        prefetchProxyCapabilities,
         clearAuthCache,
     };
 })();

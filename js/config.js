@@ -66,11 +66,11 @@ window.LibertyDebug = window.LibertyDebug || {
 
 // 网站信息配置
 const SITE_CONFIG = {
-    name: 'LibreTV',
-    url: 'https://libretv.is-an.org',
+    name: 'Liberty',
+    url: '/',
     description: '免费在线视频搜索与观看平台',
-    logo: './image/retrotv_5520.png',
-    version: '1.0.3'
+    logo: './image/logo.png',
+    version: '1.1.0'
 };
 
 // API站点配置
@@ -154,11 +154,6 @@ guangsu: {
     maoyan: {
         api: 'https://api.maoyanapi.top/api.php/provide/vod',
         name: '猫眼资源',
-    },
-    testSource: {
-        api: 'https://www.example.com',
-        name: '空内容测试源',
-        adult: true
     },
    //下面是资源失效率高的API源，不建议使用
     subo: {

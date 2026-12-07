@@ -1,8 +1,11 @@
+import { normalizeProxyTarget } from './proxy-security.js';
+
 const DEFAULT_TIMEOUT_MS = 12_000;
 const MIN_TIMEOUT_MS = 100;
 const MAX_TIMEOUT_MS = 60_000;
 const MAX_REQUEST_BYTES = 256 * 1024;
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+const MAX_REDIRECTS = 3;
 const SAFE_RESPONSE_CONTENT_TYPE = /^(?:application\/(?:json|[^;]+\+json)|text\/plain)(?:;|$)/iu;
 
 const CORS_HEADERS = {
@@ -16,6 +19,7 @@ class DanmuUpstreamPathError extends Error {}
 class DanmuUpstreamTimeoutError extends Error {}
 class DanmuBodyTooLargeError extends Error {}
 class DanmuUnsafeContentTypeError extends Error {}
+class DanmuUnsafeRedirectError extends Error {}
 
 function withCors(headers = new Headers()) {
   const nextHeaders = new Headers(headers);
@@ -86,7 +90,7 @@ export function buildDanmuUpstreamUrl(baseValue, endpointPath, search = '') {
   return base.toString();
 }
 
-function upstreamResponseHeaders(response, method) {
+function upstreamResponseHeaders(response) {
   const headers = new Headers();
   ['content-type', 'cache-control', 'etag', 'last-modified', 'retry-after'].forEach((name) => {
     const value = response.headers.get(name);
@@ -130,6 +134,43 @@ function upstreamErrorResponse(response) {
     response.status,
     headers,
   );
+}
+
+async function fetchWithSafeRedirects(initialUrl, options, fetchImpl) {
+  let currentUrl = initialUrl;
+  let currentMethod = options.method;
+  let currentBody = options.body;
+
+  for (let redirectCount = 0; redirectCount <= MAX_REDIRECTS; redirectCount += 1) {
+    const upstream = await fetchImpl(currentUrl, {
+      ...options,
+      method: currentMethod,
+      body: currentBody,
+      redirect: 'manual',
+    });
+    if (![301, 302, 303, 307, 308].includes(upstream.status)) {
+      return upstream;
+    }
+    if (redirectCount === MAX_REDIRECTS) {
+      throw new DanmuUnsafeRedirectError();
+    }
+    const location = upstream.headers.get('Location');
+    if (!location) throw new DanmuUnsafeRedirectError();
+    let redirected;
+    try {
+      redirected = new URL(location, currentUrl);
+    } catch {
+      throw new DanmuUnsafeRedirectError();
+    }
+    const safeTarget = normalizeProxyTarget(redirected.toString());
+    if (!safeTarget) throw new DanmuUnsafeRedirectError();
+    if (upstream.status === 303 && currentMethod !== 'GET' && currentMethod !== 'HEAD') {
+      currentMethod = 'GET';
+      currentBody = undefined;
+    }
+    currentUrl = safeTarget.toString();
+  }
+  throw new DanmuUnsafeRedirectError();
 }
 
 export async function proxyDanmuUpstream({
@@ -197,13 +238,12 @@ export async function proxyDanmuUpstream({
           request.headers.get('Content-Length'),
           MAX_REQUEST_BYTES,
         );
-      const upstream = await fetchImpl(upstreamUrl, {
+      const upstream = await fetchWithSafeRedirects(upstreamUrl, {
         method,
         headers,
         body: requestBody,
-        redirect: 'follow',
         signal: controller.signal,
-      });
+      }, fetchImpl);
       if (!upstream.ok) return { upstream, body: null };
       const responseContentType = upstream.headers.get('Content-Type') || '';
       if (!SAFE_RESPONSE_CONTENT_TYPE.test(responseContentType)) {
@@ -227,7 +267,7 @@ export async function proxyDanmuUpstream({
     return new Response(body, {
       status: upstream.status,
       statusText: upstream.statusText,
-      headers: upstreamResponseHeaders(upstream, method),
+      headers: upstreamResponseHeaders(upstream),
     });
   } catch (error) {
     if (error instanceof DanmuBodyTooLargeError) {
@@ -235,6 +275,9 @@ export async function proxyDanmuUpstream({
     }
     if (error instanceof DanmuUnsafeContentTypeError) {
       return errorResponse('danmu_upstream_unsafe_content_type', 502);
+    }
+    if (error instanceof DanmuUnsafeRedirectError) {
+      return errorResponse('danmu_upstream_redirect_not_allowed', 403);
     }
     if (timedOut || error instanceof DanmuUpstreamTimeoutError) {
       return errorResponse('danmu_upstream_timeout', 504);

@@ -6,6 +6,7 @@
     "/css/*",
     "/libs/*",
     "/image/*",
+    "/favicon.ico",
     "/manifest.json",
     "/robots.txt",
     "/service-worker.js",

@@ -1,127 +1,189 @@
-async function searchByAPIAndKeyWord(apiId, query) {
-    try {
-        let apiUrl, apiName, apiBaseUrl;
-        
-        // 处理自定义API
-        if (apiId.startsWith('custom_')) {
-            const customIndex = apiId.replace('custom_', '');
-            const customApi = getCustomApiInfo(customIndex);
-            if (!customApi) return [];
-            
-            apiBaseUrl = customApi.url;
-            apiUrl = apiBaseUrl + API_CONFIG.search.path + encodeURIComponent(query);
-            apiName = customApi.name;
+function buildSearchEndpointUrl(apiBaseUrl, query, page = 1) {
+    const cleanBase = String(apiBaseUrl || '').trim();
+    const queryIndex = cleanBase.indexOf('?');
+    const basePath = (queryIndex === -1 ? cleanBase : cleanBase.slice(0, queryIndex)).replace(/\/+$/u, '');
+    const existingQuery = queryIndex === -1 ? '' : cleanBase.slice(queryIndex + 1);
+    const params = new URLSearchParams(existingQuery);
+
+    const hasVodPath = /\/api\.php\/provide\/vod$/iu.test(basePath);
+    const endpoint = hasVodPath ? basePath : `${basePath}/api.php/provide/vod/`;
+    params.set('ac', 'videolist');
+    params.set('wd', String(query || ''));
+    if (page > 1) {
+        params.set('pg', String(page));
+    }
+    return `${endpoint}?${params.toString()}`;
+}
+
+function resolveSearchSourceConfig(apiId) {
+    if (typeof apiId !== 'string' || !apiId) return null;
+
+    if (apiId.startsWith('custom_')) {
+        const customIndex = apiId.replace('custom_', '');
+        const customApi = typeof getCustomApiInfo === 'function' ? getCustomApiInfo(customIndex) : null;
+        if (!customApi || !customApi.url) return null;
+        return {
+            apiBaseUrl: customApi.url,
+            apiName: customApi.name,
+            customApiUrl: customApi.url,
+            tvboxType: 1,
+        };
+    }
+
+    if (typeof API_SITES === 'undefined' || !API_SITES[apiId]) return null;
+    const site = API_SITES[apiId];
+    return {
+        apiBaseUrl: site.api,
+        apiName: site.name,
+        customApiUrl: undefined,
+        tvboxType: site.tvboxType || 1,
+    };
+}
+
+function buildSourceSearchUrl(sourceConfig, query, page = 1) {
+    // TVBox type 4 remote HTTP spider endpoints already point to their own query path.
+    if (sourceConfig.tvboxType === 4) {
+        const parsed = new URL(sourceConfig.apiBaseUrl);
+        parsed.searchParams.set('wd', String(query || ''));
+        if (page > 1) parsed.searchParams.set('pg', String(page));
+        return parsed.toString();
+    }
+    return buildSearchEndpointUrl(sourceConfig.apiBaseUrl, query, page);
+}
+
+function createLinkedAbortController(externalSignal, timeoutMs) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(new Error('timeout')), timeoutMs);
+    const onExternalAbort = () => controller.abort(externalSignal.reason);
+
+    if (externalSignal) {
+        if (externalSignal.aborted) {
+            onExternalAbort();
         } else {
-            // 内置API
-            if (!API_SITES[apiId]) return [];
-            apiBaseUrl = API_SITES[apiId].api;
-            apiUrl = apiBaseUrl + API_CONFIG.search.path + encodeURIComponent(query);
-            apiName = API_SITES[apiId].name;
+            externalSignal.addEventListener('abort', onExternalAbort, { once: true });
         }
-        
-        // 添加超时处理
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 15000);
-        
-        // 添加鉴权参数到代理URL
-        const proxiedUrl = await window.ProxyAuth?.addAuthToProxyUrl ? 
-            await window.ProxyAuth.addAuthToProxyUrl(PROXY_URL + encodeURIComponent(apiUrl)) :
-            PROXY_URL + encodeURIComponent(apiUrl);
-        
+    }
+
+    return {
+        signal: controller.signal,
+        cleanup() {
+            clearTimeout(timeoutId);
+            if (externalSignal) {
+                externalSignal.removeEventListener('abort', onExternalAbort);
+            }
+        },
+    };
+}
+
+window.buildSearchTargetUrlForApi = function buildSearchTargetUrlForApi(apiId, query, page = 1) {
+    const sourceConfig = resolveSearchSourceConfig(apiId);
+    if (!sourceConfig) return '';
+    try {
+        return buildSourceSearchUrl(sourceConfig, query, page);
+    } catch {
+        return '';
+    }
+};
+
+async function searchByAPIAndKeyWord(apiId, query, options = {}) {
+    const externalSignal = options?.signal;
+    const sourceConfig = resolveSearchSourceConfig(apiId);
+    if (!sourceConfig) return [];
+    if (externalSignal?.aborted) return [];
+
+    const apiUrl = buildSourceSearchUrl(sourceConfig, query, 1);
+    const requestGuard = createLinkedAbortController(externalSignal, 15000);
+
+    try {
+        const proxiedUrl = window.ProxyAuth?.addAuthToProxyUrl
+            ? await window.ProxyAuth.addAuthToProxyUrl(PROXY_URL + encodeURIComponent(apiUrl))
+            : PROXY_URL + encodeURIComponent(apiUrl);
+
+        if (externalSignal?.aborted) return [];
+
         const response = await fetch(proxiedUrl, {
             headers: API_CONFIG.search.headers,
-            signal: controller.signal
+            signal: requestGuard.signal,
         });
-        
-        clearTimeout(timeoutId);
-        
+
         if (!response.ok) {
             return [];
         }
-        
+
         const data = await response.json();
-        
-        if (!data || !data.list || !Array.isArray(data.list) || data.list.length === 0) {
+
+        if (!data || !Array.isArray(data.list) || data.list.length === 0) {
             return [];
         }
-        
-        // 处理第一页结果
-        const results = data.list.map(item => ({
+
+        const results = data.list.map((item) => ({
             ...item,
-            source_name: apiName,
+            source_name: sourceConfig.apiName,
             source_code: apiId,
-            api_url: apiId.startsWith('custom_') ? getCustomApiInfo(apiId.replace('custom_', ''))?.url : undefined
+            api_url: sourceConfig.customApiUrl,
         }));
-        
-        // 获取总页数
+
         const pageCount = data.pagecount || 1;
-        // 确定需要获取的额外页数 (最多获取maxPages页)
         const pagesToFetch = Math.min(pageCount - 1, API_CONFIG.search.maxPages - 1);
-        
-        // 如果有额外页数，获取更多页的结果
-        if (pagesToFetch > 0) {
+
+        if (pagesToFetch > 0 && !externalSignal?.aborted) {
             const additionalPagePromises = [];
-            
-            for (let page = 2; page <= pagesToFetch + 1; page++) {
-                // 构建分页URL
-                const pageUrl = apiBaseUrl + API_CONFIG.search.pagePath
-                    .replace('{query}', encodeURIComponent(query))
-                    .replace('{page}', page);
-                
-                // 创建获取额外页的Promise
+
+            for (let page = 2; page <= pagesToFetch + 1; page += 1) {
+                const pageUrl = buildSourceSearchUrl(sourceConfig, query, page);
                 const pagePromise = (async () => {
+                    const pageGuard = createLinkedAbortController(externalSignal, 15000);
                     try {
-                        const pageController = new AbortController();
-                        const pageTimeoutId = setTimeout(() => pageController.abort(), 15000);
-                        
-                        // 添加鉴权参数到代理URL
-                        const proxiedPageUrl = await window.ProxyAuth?.addAuthToProxyUrl ? 
-                            await window.ProxyAuth.addAuthToProxyUrl(PROXY_URL + encodeURIComponent(pageUrl)) :
-                            PROXY_URL + encodeURIComponent(pageUrl);
-                        
+                        const proxiedPageUrl = window.ProxyAuth?.addAuthToProxyUrl
+                            ? await window.ProxyAuth.addAuthToProxyUrl(PROXY_URL + encodeURIComponent(pageUrl))
+                            : PROXY_URL + encodeURIComponent(pageUrl);
+
+                        if (externalSignal?.aborted) return [];
+
                         const pageResponse = await fetch(proxiedPageUrl, {
                             headers: API_CONFIG.search.headers,
-                            signal: pageController.signal
+                            signal: pageGuard.signal,
                         });
-                        
-                        clearTimeout(pageTimeoutId);
-                        
+
                         if (!pageResponse.ok) return [];
-                        
+
                         const pageData = await pageResponse.json();
-                        
-                        if (!pageData || !pageData.list || !Array.isArray(pageData.list)) return [];
-                        
-                        // 处理当前页结果
-                        return pageData.list.map(item => ({
+                        if (!pageData || !Array.isArray(pageData.list)) return [];
+
+                        return pageData.list.map((item) => ({
                             ...item,
-                            source_name: apiName,
+                            source_name: sourceConfig.apiName,
                             source_code: apiId,
-                            api_url: apiId.startsWith('custom_') ? getCustomApiInfo(apiId.replace('custom_', ''))?.url : undefined
+                            api_url: sourceConfig.customApiUrl,
                         }));
                     } catch (error) {
-                        console.warn(`API ${apiId} 第${page}页搜索失败:`, error);
+                        if (!externalSignal?.aborted) {
+                            console.warn(`API ${apiId} 第${page}页搜索失败:`, error);
+                        }
                         return [];
+                    } finally {
+                        pageGuard.cleanup();
                     }
                 })();
-                
+
                 additionalPagePromises.push(pagePromise);
             }
-            
-            // 等待所有额外页的结果
+
             const additionalResults = await Promise.all(additionalPagePromises);
-            
-            // 合并所有页的结果
-            additionalResults.forEach(pageResults => {
+            additionalResults.forEach((pageResults) => {
                 if (pageResults.length > 0) {
                     results.push(...pageResults);
                 }
             });
         }
-        
+
         return results;
     } catch (error) {
-        console.warn(`API ${apiId} 搜索失败:`, error);
+        if (!externalSignal?.aborted) {
+            console.warn(`API ${apiId} 搜索失败:`, error);
+        }
         return [];
+    } finally {
+        requestGuard.cleanup();
     }
 }

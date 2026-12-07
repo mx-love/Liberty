@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { onRequest as middlewareOnRequest } from '../functions/_middleware.js';
 
 const routes = JSON.parse(readFileSync(new URL('../_routes.json', import.meta.url), 'utf8'));
 
@@ -28,6 +29,7 @@ test('Functions API, proxy, danmu, and watch paths remain routed through Functio
     for (const path of [
         '/api/auth-session',
         '/api/proxy-token',
+        '/api/tvbox-sources',
         '/api/danmu/match',
         '/api/watch/room',
         '/proxy/example',
@@ -51,6 +53,7 @@ test('versioned static assets bypass Functions', () => {
         '/css/style.css',
         '/libs/hls.min.js',
         '/image/logo.png',
+        '/favicon.ico',
         '/manifest.json',
         '/robots.txt',
         '/service-worker.js',
@@ -58,5 +61,23 @@ test('versioned static assets bypass Functions', () => {
         '/VERSION.txt',
     ]) {
         assert.equal(invokesFunctions(path), false, `${path} should bypass Functions`);
+    }
+});
+
+test('middleware blocks direct access to internal repository files', async () => {
+    for (const path of [
+        '/package.json',
+        '/src/core/index.ts',
+        '/workers/watch-room/index.js',
+        '/test/proxy-security.test.js',
+        '/docs/architecture/CURRENT_SYSTEM.md',
+        '/_headers',
+    ]) {
+        const response = await middlewareOnRequest({
+            request: new Request(`https://liberty.example.test${path}`),
+            env: {},
+            next: async () => new Response('should-not-expose', { status: 200 }),
+        });
+        assert.equal(response.status, 404, `${path} should be blocked with 404`);
     }
 });

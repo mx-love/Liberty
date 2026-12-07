@@ -1,23 +1,16 @@
-const CORS_HEADERS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
-  'Access-Control-Allow-Headers': '*',
-};
+import {
+  readCookie,
+  sameOriginNoStoreHeaders,
+  verifyBrowserSession,
+} from '../../_lib/proxy-security.js';
 
-function withCors(headers = new Headers()) {
-  const nextHeaders = new Headers(headers);
-  Object.entries(CORS_HEADERS).forEach(([key, value]) => {
-    nextHeaders.set(key, value);
-  });
-  return nextHeaders;
-}
+const MAX_CREATE_BODY_BYTES = 64 * 1024;
 
 function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: withCors(new Headers({
+    headers: sameOriginNoStoreHeaders(new Headers({
       'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store',
     })),
   });
 }
@@ -42,11 +35,27 @@ function generateRoomId() {
   return roomId;
 }
 
-async function readJson(request) {
+function hasSessionProtection(env) {
+  return Boolean(
+    String(env?.PASSWORD || '').trim()
+    || String(env?.SESSION_SIGNING_SECRET || '').trim()
+    || String(env?.PROXY_SIGNING_SECRET || '').trim(),
+  );
+}
+
+async function readBoundedJson(request, maxBytes) {
+  const declared = Number(request.headers.get('Content-Length') || 0);
+  if (declared > maxBytes) {
+    return { ok: false, status: 413, error: 'REQUEST_TOO_LARGE' };
+  }
   try {
-    return await request.json();
-  } catch (error) {
-    return {};
+    const text = await request.text();
+    if (new TextEncoder().encode(text).byteLength > maxBytes) {
+      return { ok: false, status: 413, error: 'REQUEST_TOO_LARGE' };
+    }
+    return { ok: true, body: text ? JSON.parse(text) : {} };
+  } catch {
+    return { ok: true, body: {} };
   }
 }
 
@@ -56,7 +65,11 @@ function getDurableObjectStub(env, roomId) {
 }
 
 async function createRoom(request, env) {
-  const body = await readJson(request);
+  const parsed = await readBoundedJson(request, MAX_CREATE_BODY_BYTES);
+  if (!parsed.ok) {
+    return jsonResponse({ success: false, error: parsed.error }, parsed.status);
+  }
+  const body = parsed.body;
 
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const roomId = generateRoomId();
@@ -95,7 +108,7 @@ async function createRoom(request, env) {
 
   return jsonResponse(
     { success: false, error: 'ROOM_ID_CONFLICT' },
-    409
+    409,
   );
 }
 
@@ -148,7 +161,11 @@ async function connectWebSocket(request, env) {
 }
 
 async function endRoom(request, env) {
-  const body = await readJson(request);
+  const parsed = await readBoundedJson(request, 8 * 1024);
+  if (!parsed.ok) {
+    return jsonResponse({ success: false, error: parsed.error }, parsed.status);
+  }
+  const body = parsed.body;
   const roomId = body.roomId || '';
 
   if (!isValidRoomId(roomId)) {
@@ -178,14 +195,21 @@ export async function onRequest(context) {
   if (method === 'OPTIONS') {
     return new Response(null, {
       status: 204,
-      headers: withCors(),
+      headers: sameOriginNoStoreHeaders(),
     });
+  }
+
+  if (hasSessionProtection(env)) {
+    const token = readCookie(request.headers.get('Cookie'), 'liberty_session');
+    if (!(await verifyBrowserSession(token, env))) {
+      return jsonResponse({ success: false, error: 'WATCH_ROOM_UNAUTHORIZED' }, 401);
+    }
   }
 
   if (!env?.WATCH_ROOM_DO) {
     return jsonResponse(
       { success: false, error: 'WATCH_ROOM_DO is not configured' },
-      503
+      503,
     );
   }
 
@@ -210,13 +234,13 @@ export async function onRequest(context) {
 
     return jsonResponse({ success: false, error: 'Not found' }, 404);
   } catch (error) {
+    console.error('[WatchRoom API] internal error:', error);
     return jsonResponse(
       {
         success: false,
         error: 'WATCH_ROOM_INTERNAL_ERROR',
-        message: error?.message || String(error),
       },
-      500
+      500,
     );
   }
 }

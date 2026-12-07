@@ -3,17 +3,17 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>LibreTV - 免费在线视频搜索与观看平台</title>
-    <meta name="description" content="LibreTV是一个免费的在线视频搜索平台，无广告、安全，提供来自多个视频源的内容搜索与观看服务，无需注册即可使用。">
-    <meta name="keywords" content="在线视频,免费视频,视频搜索,电影,电视剧,LibreTV">
-    <meta name="author" content="LibreTV Team">
+    <title>Liberty - 在线视频搜索与观看平台</title>
+    <meta name="description" content="Liberty 是一个轻量、无广告、安全的在线视频搜索与观看平台，支持多视频源检索、弹幕与一起看。">
+    <meta name="keywords" content="在线视频,视频搜索,电影,电视剧,弹幕,一起看,Liberty">
+    <meta name="author" content="Liberty">
 
     <!-- Favicon -->
     <link rel="icon" href="image/logo.png">
     <link rel="apple-touch-icon" href="image/logo-black.png">
     <link rel="manifest" href="manifest.json">
     
-    <script src="libs/tailwindcss.min.js"></script>
+    <link rel="stylesheet" href="css/tailwind.min.css">
     <link rel="stylesheet" href="css/styles.css">
     <link rel="stylesheet" href="css/index.css">
 </head>
@@ -92,6 +92,16 @@
                 <div class="text-xs text-gray-500 flex justify-between items-center">
                     <span>已选API数量：<span id="selectedApiCount" class="text-white">0</span></span>
                     <span id="siteStatus" class="ml-2"></span>
+                </div>
+
+                <!-- TVBox 环境变量订阅状态（由 Cloudflare TVBOX_CONFIG_URLS 驱动） -->
+                <div id="tvboxStatusSection" class="hidden mt-3 pt-2 border-t border-[#262626]">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-xs text-cyan-400 font-medium">TVBox 环境变量订阅</span>
+                        <button type="button" onclick="window.LibertyTvbox?.refresh()" class="px-2 py-0.5 bg-[#222] hover:bg-[#333] text-gray-200 text-[11px] rounded border border-[#333] transition-colors">刷新</button>
+                    </div>
+                    <p id="tvboxStatusText" class="text-[11px] text-gray-400 mt-1"></p>
+                    <p id="tvboxStatusDetail" class="hidden text-[11px] text-amber-400/90 mt-1 leading-relaxed"></p>
                 </div>
             </div>
 
@@ -212,7 +222,7 @@
                         <svg class="w-10 h-10 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
                         </svg>
-                        <h1 class="text-5xl font-bold gradient-text">LibreTV</h1>
+                        <h1 class="text-5xl font-bold gradient-text">Liberty</h1>
                     </a>
                 </div>
                 <p class="text-gray-400 mb-8">自由观影，畅享精彩</p>
@@ -297,8 +307,9 @@
             <!-- 搜索结果：初始隐藏 -->
             <div id="resultsArea" class="w-full hidden">
                 <div class="mx-auto max-w-7xl px-2"> <!-- 添加最大宽度限制并居中 -->
-                    <div class="flex justify-end items-center mb-4">
-                        <div class="text-sm text-gray-400">
+                    <div class="flex justify-between items-center mb-4">
+                        <div id="searchProgressStatus" class="hidden text-xs text-cyan-400"></div>
+                        <div class="text-sm text-gray-400 ml-auto">
                             <span id="searchResultsCount">0</span> 个结果
                         </div>
                     </div>
@@ -320,9 +331,9 @@
                         <svg class="w-6 h-6 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
                         </svg>
-                        <span class="gradient-text font-bold">LibreTV</span>
+                        <span class="gradient-text font-bold">Liberty</span>
                     </div>
-                    <p class="text-gray-500 text-sm mt-2 text-center md:text-left">© 2025 LibreTV - 自由观影，畅享精彩</p>
+                    <p class="text-gray-500 text-sm mt-2 text-center md:text-left">© 2026 Liberty - 自由观影，畅享精彩</p>
                 </div>
                 
                 <div class="text-center md:text-right">
@@ -381,10 +392,10 @@
             <h2 class="text-2xl font-bold gradient-text mb-6 text-center">使用声明</h2>
             <div class="text-gray-300 space-y-4">
                 <p>
-                    欢迎使用 LibreTV。在开始使用前，请您了解并同意以下条款：
+                    欢迎使用 Liberty。在开始使用前，请您了解并同意以下条款：
                 </p>
                 <p>
-                    <strong class="text-blue-400">服务性质：</strong> LibreTV 仅提供视频搜索服务，不直接提供、存储或上传任何视频内容。所有搜索结果均来自第三方公开接口。
+                    <strong class="text-blue-400">服务性质：</strong> Liberty 仅提供视频搜索服务，不直接提供、存储或上传任何视频内容。所有搜索结果均来自第三方公开接口。
                 </p>
                 <p>
                     <strong class="text-blue-400">用户责任：</strong> 用户在使用本站服务时，须遵守相关法律法规，不得利用搜索结果从事侵权行为，如下载、传播未经授权的作品等。
@@ -419,23 +430,17 @@
     {
         "@context": "https://schema.org",
         "@type": "WebSite",
-        "name": "LibreTV",
-        "url": "https://libretv.is-an.org/",
-        "description": "免费在线视频搜索与观看平台",
+        "name": "Liberty",
+        "url": "/",
+        "description": "在线视频搜索与观看平台",
         "potentialAction": {
             "@type": "SearchAction",
-            "target": "https://libretv.is-an.org/?s={search_term_string}",
+            "target": "/?s={search_term_string}",
             "query-input": "required name=search_term_string"
         }
     }
     </script>
 
-    <!-- 引入纯 JS sha256（HTTP 下依然可用） -->
-    <script src="libs/sha256.min.js"></script>
-    <script>
-        // 保存原始 js‑sha256 实现，避免被 password.js 覆盖
-        window._jsSha256 = window.sha256;
-    </script>
     <script src="js/config.js"></script>
     <script src="js/utils/media.js"></script>
     <script src="js/utils/storage.js"></script>
@@ -452,6 +457,7 @@
     <script src="js/search.js"></script>
     <script src="js/watch-room/ui.js"></script>
     <script src="js/app.js"></script>
+    <script src="js/tvbox-sources.js"></script>
 
     <!-- PWA 注册 -->
     <script src="js/pwa-register.js"></script>

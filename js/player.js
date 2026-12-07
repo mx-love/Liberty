@@ -142,7 +142,9 @@ async function fetchWithRetry(url, options = {}, maxRetries = 3, timeout = 15000
 
 			// 4xx 客户端错误，不重试
 			if (response.status >= 400 && response.status < 500) {
-				throw new Error(`HTTP ${response.status}`);
+				const clientError = new Error(`HTTP ${response.status}`);
+				clientError.nonRetryable = true;
+				throw clientError;
 			}
 
 			if (i < maxRetries - 1) {
@@ -151,6 +153,7 @@ async function fetchWithRetry(url, options = {}, maxRetries = 3, timeout = 15000
 				await new Promise(r => setTimeout(r, delay));
 			}
         } catch (error) {
+            if (error?.nonRetryable) throw error;
             const isTimeout = error.name === 'AbortError';
 			window.LibertyDebug.log(`${isTimeout ? '超时' : '网络错误'} (尝试 ${i + 1}/${maxRetries})`);
 

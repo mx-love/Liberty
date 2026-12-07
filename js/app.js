@@ -121,15 +121,18 @@ function initAPICheckboxes() {
         if (api.adult) return; // 跳过成人内容API，稍后添加
 
         const checked = selectedAPIs.includes(apiKey);
+        const safeApiKey = escapeHtml(apiKey);
+        const safeApiName = escapeHtml(api.name || apiKey);
+        const tvboxTag = api.fromTvbox ? '<span class="ml-1 text-[10px] text-cyan-400">[TV]</span>' : '';
 
         const checkbox = document.createElement('div');
         checkbox.className = 'flex items-center';
         checkbox.innerHTML = `
-            <input type="checkbox" id="api_${apiKey}" 
+            <input type="checkbox" id="api_${safeApiKey}" 
                    class="form-checkbox h-3 w-3 text-blue-600 bg-[#222] border border-[#333]" 
                    ${checked ? 'checked' : ''} 
-                   data-api="${apiKey}">
-            <label for="api_${apiKey}" class="ml-1 text-xs text-gray-400 truncate">${api.name}</label>
+                   data-api="${safeApiKey}">
+            <label for="api_${safeApiKey}" class="ml-1 text-xs text-gray-400 truncate" title="${safeApiName}">${safeApiName}${tvboxTag}</label>
         `;
         normaldiv.appendChild(checkbox);
 
@@ -173,15 +176,17 @@ function addAdultAPI() {
             if (!api.adult) return; // 仅添加成人内容API
 
             const checked = selectedAPIs.includes(apiKey);
+            const safeApiKey = escapeHtml(apiKey);
+            const safeApiName = escapeHtml(api.name || apiKey);
 
             const checkbox = document.createElement('div');
             checkbox.className = 'flex items-center';
             checkbox.innerHTML = `
-                <input type="checkbox" id="api_${apiKey}" 
+                <input type="checkbox" id="api_${safeApiKey}" 
                        class="form-checkbox h-3 w-3 text-blue-600 bg-[#222] border border-[#333] api-adult" 
                        ${checked ? 'checked' : ''} 
-                       data-api="${apiKey}">
-                <label for="api_${apiKey}" class="ml-1 text-xs text-pink-400 truncate">${api.name}</label>
+                       data-api="${safeApiKey}">
+                <label for="api_${safeApiKey}" class="ml-1 text-xs text-pink-400 truncate" title="${safeApiName}">${safeApiName}</label>
             `;
             adultdiv.appendChild(checkbox);
 
@@ -1027,10 +1032,14 @@ function getYearFilterBucket(item) {
 
 function sortSearchResults(results, query, sortMode = 'latest') {
     return [...results].sort((a, b) => {
-        const yearA = getResultYear(a);
-        const yearB = getResultYear(b);
-        const titleDiff = getFlatTitleScore(b, query) - getFlatTitleScore(a, query);
-        const qualityDiff = getFlatQualityScore(b) - getFlatQualityScore(a);
+        const yearA = a._resultYear !== undefined ? a._resultYear : getResultYear(a);
+        const yearB = b._resultYear !== undefined ? b._resultYear : getResultYear(b);
+        const titleA = a._titleScore !== undefined ? a._titleScore : getFlatTitleScore(a, query);
+        const titleB = b._titleScore !== undefined ? b._titleScore : getFlatTitleScore(b, query);
+        const qualityA = a._qualityScore !== undefined ? a._qualityScore : getFlatQualityScore(a);
+        const qualityB = b._qualityScore !== undefined ? b._qualityScore : getFlatQualityScore(b);
+        const titleDiff = titleB - titleA;
+        const qualityDiff = qualityB - qualityA;
         const sourceDiff = getFlatSourceWeight(b.source_code) - getFlatSourceWeight(a.source_code);
 
         if (sortMode === 'relevance') {
@@ -1357,7 +1366,43 @@ function renderSearchResultCard(item) {
     `;
 }
 
-// 搜索功能 - 修改为支持多选API和多页结果
+let activeSearchController = null;
+let activeSearchGeneration = 0;
+
+function filterRawSearchResults(results) {
+    let filtered = Array.isArray(results) ? results : [];
+    const yellowFilterEnabled = localStorage.getItem('yellowFilterEnabled') === 'true';
+    if (yellowFilterEnabled) {
+        const banned = ['伦理片', '福利', '里番动漫', '门事件', '萝莉少女', '制服诱惑', '国产传媒', 'cosplay', '黑丝诱惑', '无码', '日本无码', '有码', '日本有码', 'SWAG', '网红主播', '色情片', '同性片', '福利视频', '福利片'];
+        filtered = filtered.filter(item => {
+            const typeName = item.type_name || '';
+            return !banned.some(keyword => typeName.includes(keyword));
+        });
+    }
+
+    const shortDramaKeywords = ['短剧', '微短剧', '竖屏剧', '小短剧'];
+    return filtered.filter(item => {
+        const typeName = item.type_name || '';
+        const vodName = item.vod_name || '';
+        return !shortDramaKeywords.some(keyword =>
+            typeName.includes(keyword) || vodName.includes(keyword)
+        );
+    });
+}
+
+function updateSearchProgressIndicator(completed, total, isRunning) {
+    const progressEl = document.getElementById('searchProgressStatus');
+    if (!progressEl) return;
+    if (!isRunning || total <= 1) {
+        progressEl.textContent = '';
+        progressEl.classList.add('hidden');
+        return;
+    }
+    progressEl.textContent = `正在检索数据源 (${completed}/${total})...`;
+    progressEl.classList.remove('hidden');
+}
+
+// 搜索功能 - 支持批量换票、单源渐进渲染与竞态取消
 async function search() {
     // 强化的密码保护校验 - 防止绕过
     try {
@@ -1388,65 +1433,38 @@ async function search() {
         return;
     }
 
+    // 中止上一次尚未完成的搜索，防止旧结果覆盖新搜索
+    if (activeSearchController) {
+        activeSearchController.abort();
+    }
+    const searchController = new AbortController();
+    activeSearchController = searchController;
+    const generation = ++activeSearchGeneration;
+
     showLoading();
 
     try {
         // 保存搜索历史
         saveSearchHistory(query);
 
-        // 从所有选中的API源搜索
-        let allResults = [];
-        const searchPromises = selectedAPIs.map(apiId => 
-            searchByAPIAndKeyWord(apiId, query)
-        );
+        const targetApis = [...selectedAPIs];
+        const totalSources = targetApis.length;
 
-        // 等待所有搜索请求完成
-        const resultsArray = await Promise.all(searchPromises);
-
-        // 合并所有结果
-        resultsArray.forEach(results => {
-            if (Array.isArray(results) && results.length > 0) {
-                allResults = allResults.concat(results);
-            }
-        });
-
-        // 显示结果区域，调整搜索区域
-        document.getElementById('searchArea').classList.remove('flex-1');
-        document.getElementById('searchArea').classList.add('mb-8');
-        document.getElementById('resultsArea').classList.remove('hidden');
-
-        // 隐藏豆瓣推荐区域（如果存在）
-        const doubanArea = document.getElementById('doubanArea');
-        if (doubanArea) {
-            doubanArea.classList.add('hidden');
+        // 批量预签发所有源的代理 capability（把 N 次 /api/proxy-token 合并为 1 次）
+        if (window.ProxyAuth?.prefetchProxyCapabilities && typeof window.buildSearchTargetUrlForApi === 'function') {
+            const targetUrls = targetApis
+                .map(apiId => window.buildSearchTargetUrlForApi(apiId, query, 1))
+                .filter(Boolean);
+            await window.ProxyAuth.prefetchProxyCapabilities(targetUrls, 'GET');
         }
 
-        // 处理搜索结果过滤：如果启用了黄色内容过滤，则过滤掉分类含有敏感内容的项目
-        const yellowFilterEnabled = localStorage.getItem('yellowFilterEnabled') === 'true';
-        if (yellowFilterEnabled) {
-            const banned = ['伦理片', '福利', '里番动漫', '门事件', '萝莉少女', '制服诱惑', '国产传媒', 'cosplay', '黑丝诱惑', '无码', '日本无码', '有码', '日本有码', 'SWAG', '网红主播', '色情片', '同性片', '福利视频', '福利片'];
-            allResults = allResults.filter(item => {
-                const typeName = item.type_name || '';
-                return !banned.some(keyword => typeName.includes(keyword));
-            });
+        if (generation !== activeSearchGeneration || searchController.signal.aborted) {
+            return;
         }
 
-        // 过滤短剧内容
-        allResults = allResults.filter(item => {
-            const typeName = item.type_name || '';
-            const vodName = item.vod_name || '';
-            
-            // 短剧关键词过滤
-            const shortDramaKeywords = ['短剧', '微短剧', '竖屏剧', '小短剧'];
-            
-            return !shortDramaKeywords.some(keyword => 
-                typeName.includes(keyword) || vodName.includes(keyword)
-            );
-        });
-
-        // 优化排序并初始化本地筛选状态，不恢复跨源聚合
+        // 初始化结果区域与筛选状态
         currentSearchQuery = query;
-        currentSearchResults = optimizeSearchResults(allResults, query);
+        currentSearchResults = [];
         filteredSearchResults = [];
         visibleSearchResultCount = SEARCH_PAGE_SIZE;
         searchResultFilters = {
@@ -1456,7 +1474,69 @@ async function search() {
             year: 'all'
         };
 
-        ensureSearchFilterToolbar();
+        const rawAccumulated = [];
+        let completedCount = 0;
+        let hasRevealedResults = false;
+        let urlPushed = false;
+
+        const revealResultsArea = () => {
+            if (hasRevealedResults) return;
+            hasRevealedResults = true;
+            document.getElementById('searchArea')?.classList.remove('flex-1');
+            document.getElementById('searchArea')?.classList.add('mb-8');
+            document.getElementById('resultsArea')?.classList.remove('hidden');
+            document.getElementById('doubanArea')?.classList.add('hidden');
+            ensureSearchFilterToolbar();
+            hideLoading();
+        };
+
+        const pushSearchHistoryUrl = () => {
+            if (urlPushed) return;
+            urlPushed = true;
+            try {
+                const encodedQuery = encodeURIComponent(query);
+                window.history.pushState(
+                    { search: query },
+                    `搜索: ${query} - Liberty`,
+                    `/s=${encodedQuery}`
+                );
+                document.title = `搜索: ${query} - Liberty`;
+            } catch (e) {
+                console.error('更新浏览器历史失败:', e);
+            }
+        };
+
+        updateSearchProgressIndicator(0, totalSources, true);
+
+        // 单源完成后即刻渐进合并渲染，不再被慢源阻塞
+        const searchPromises = targetApis.map(async (apiId) => {
+            const results = await searchByAPIAndKeyWord(apiId, query, { signal: searchController.signal });
+            if (generation !== activeSearchGeneration || searchController.signal.aborted) {
+                return;
+            }
+            completedCount += 1;
+            updateSearchProgressIndicator(completedCount, totalSources, completedCount < totalSources);
+
+            if (Array.isArray(results) && results.length > 0) {
+                const validBatch = filterRawSearchResults(results);
+                if (validBatch.length > 0) {
+                    rawAccumulated.push(...validBatch);
+                    currentSearchResults = optimizeSearchResults(rawAccumulated, query);
+                    revealResultsArea();
+                    pushSearchHistoryUrl();
+                    applySearchFilters(false);
+                }
+            }
+        });
+
+        await Promise.all(searchPromises);
+
+        if (generation !== activeSearchGeneration || searchController.signal.aborted) {
+            return;
+        }
+
+        updateSearchProgressIndicator(totalSources, totalSources, false);
+        revealResultsArea();
 
         if (!currentSearchResults || currentSearchResults.length === 0) {
             renderSearchFilterToolbar();
@@ -1464,25 +1544,11 @@ async function search() {
             updateSearchResultCount();
             renderNoSearchResults('没有找到匹配的结果', '请尝试其他关键词或更换数据源');
             renderSearchLoadMore();
-            hideLoading();
+        }
+    } catch (error) {
+        if (generation !== activeSearchGeneration || searchController.signal.aborted) {
             return;
         }
-
-        // 有搜索结果时，才更新URL
-        try {
-            const encodedQuery = encodeURIComponent(query);
-            window.history.pushState(
-                { search: query },
-                `搜索: ${query} - LibreTV`,
-                `/s=${encodedQuery}`
-            );
-            document.title = `搜索: ${query} - LibreTV`;
-        } catch (e) {
-            console.error('更新浏览器历史失败:', e);
-        }
-
-        applySearchFilters(true);
-    } catch (error) {
         console.error('搜索错误:', error);
         if (error.name === 'AbortError') {
             showToast('搜索请求超时，请检查网络连接', 'error');
@@ -1490,7 +1556,13 @@ async function search() {
             showToast('搜索请求失败，请稍后重试', 'error');
         }
     } finally {
-        hideLoading();
+        if (generation === activeSearchGeneration) {
+            updateSearchProgressIndicator(0, 0, false);
+            hideLoading();
+            if (activeSearchController === searchController) {
+                activeSearchController = null;
+            }
+        }
     }
 }
 
