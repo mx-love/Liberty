@@ -267,7 +267,10 @@ export function createDanmakuPlaybackContext(
 
   const drafts: readonly EpisodeDraft[] = input.episodes.map((episode) => {
     const rawLabel = stringValue(episode.name);
-    const labelParsed = parseEpisode(rawLabel, { mediaType: normalized.mediaType });
+    const labelParsed = parseEpisode(rawLabel, {
+      mediaType: normalized.mediaType,
+      fallbackYear: releaseYear,
+    });
     const labelIsWorkTitle = mediaTitleIdentities.has(normalizedTitleIdentity(rawLabel));
     const structurallyUniqueMovieItem = (
       normalized.mediaType === 'movie' &&

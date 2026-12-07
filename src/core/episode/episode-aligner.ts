@@ -36,6 +36,20 @@ function compatibleSeason(left: ParsedEpisodeInfo, right: ParsedEpisodeInfo): bo
     left.seasonNumber === right.seasonNumber;
 }
 
+function compatiblePart(left: ParsedEpisodeInfo, right: ParsedEpisodeInfo): 'exact' | 'one_sided' | 'conflict' {
+  if (left.part === right.part) return 'exact';
+  if (left.part !== null && right.part !== null) return 'conflict';
+  return 'one_sided';
+}
+
+function compatibleNumberKind(left: ParsedEpisodeInfo, right: ParsedEpisodeInfo): boolean {
+  if (left.numberKind === right.numberKind) return true;
+  // Variety providers frequently alternate between "第1期" (issue), "第1集" / "_01" (episode),
+  // and combined "2026-03-15 第1期" (date + issue/episode number).
+  const episodicKinds = new Set(['episode', 'issue', 'date']);
+  return episodicKinds.has(left.numberKind) && episodicKinds.has(right.numberKind);
+}
+
 function matchCandidate(
   source: ParsedEpisodeInfo,
   target: ParsedEpisodeInfo,
@@ -43,14 +57,27 @@ function matchCandidate(
 ): MatchCandidate | null {
   if (!compatibleContentType(source, target)) return null;
 
+  const partMatch = compatiblePart(source, target);
+  if (partMatch === 'conflict') return null;
+
+  // Conflicting broadcast dates must never match even if issue/episode numbers coincide.
+  if (source.airDate !== null && target.airDate !== null && source.airDate !== target.airDate) {
+    return null;
+  }
+
+  const rank: 2 | 3 = partMatch === 'exact' ? 3 : 2;
+  const mappingState: 'confirmed' | 'supported' = partMatch === 'exact' ? 'confirmed' : 'supported';
+
   if (source.airDate !== null && target.airDate !== null && source.airDate === target.airDate) {
     return {
       targetIndex,
-      rank: 3,
-      mappingState: 'confirmed',
+      rank,
+      mappingState,
       evidence: [{
         code: 'exact_air_date',
-        reason: `Both entries identify broadcast date ${source.airDate}`,
+        reason: partMatch === 'exact' && source.part !== null
+          ? `Both entries identify broadcast date ${source.airDate} (part ${String(source.part)})`
+          : `Both entries identify broadcast date ${source.airDate}`,
         targetIndex,
       }],
     };
@@ -64,8 +91,8 @@ function matchCandidate(
   ) {
     return {
       targetIndex,
-      rank: 3,
-      mappingState: 'confirmed',
+      rank,
+      mappingState,
       evidence: [{
         code: 'exact_absolute_number',
         reason: `Both entries identify absolute episode ${source.absoluteNumber}`,
@@ -78,17 +105,17 @@ function matchCandidate(
     source.episodeNumber !== null &&
     target.episodeNumber !== null &&
     source.episodeNumber === target.episodeNumber &&
-    source.numberKind === target.numberKind &&
+    compatibleNumberKind(source, target) &&
     compatibleSeason(source, target)
   ) {
-    const isIssue = source.numberKind === 'issue';
+    const isIssue = source.numberKind === 'issue' || target.numberKind === 'issue';
     const seasonDescription = source.seasonNumber !== null && target.seasonNumber !== null
       ? ` in season ${source.seasonNumber}`
       : '';
     return {
       targetIndex,
-      rank: 3,
-      mappingState: 'confirmed',
+      rank,
+      mappingState,
       evidence: [{
         code: isIssue ? 'exact_issue_number' : 'exact_episode_number',
         reason: `Both entries identify ${isIssue ? 'issue' : 'episode'} ${source.episodeNumber}${seasonDescription}`,

@@ -19,7 +19,7 @@ export type EpisodeNumberKind =
   | 'none';
 
 export type EpisodeConfidence = 'high' | 'medium' | 'low' | 'none';
-export type EpisodePart = 'upper' | 'lower' | number | null;
+export type EpisodePart = 'upper' | 'middle' | 'lower' | number | null;
 export type EpisodeSpecialKind =
   | 'sp'
   | 'ova'

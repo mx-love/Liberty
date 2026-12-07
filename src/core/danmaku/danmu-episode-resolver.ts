@@ -111,7 +111,10 @@ function parsedCanonicalEpisode(
   episode: CanonicalEpisode,
   media: CanonicalMedia,
 ): ParsedEpisodeInfo {
-  const parsedTitle = parseEpisode(episode.episodeTitle ?? '', { mediaType: media.mediaType });
+  const parsedTitle = parseEpisode(episode.episodeTitle ?? '', {
+    mediaType: media.mediaType,
+    fallbackYear: media.releaseYear,
+  });
   const contentType = episode.contentType === 'unknown'
     ? parsedTitle.contentType
     : episode.contentType;
@@ -197,12 +200,29 @@ function adaptDanmuEpisode(
     media,
     candidateIdentityTitles,
   );
-  const parsed = parseEpisode(contextualIdentity ?? episode.episodeTitle, {
+  const parsedRaw = parseEpisode(episode.episodeTitle, {
     mediaType: media.mediaType,
+    fallbackYear: media.releaseYear,
   });
+  const parsedContextual = contextualIdentity === null
+    ? null
+    : parseEpisode(contextualIdentity, {
+      mediaType: media.mediaType,
+      fallbackYear: media.releaseYear,
+    });
+  const parsed = parsedContextual === null
+    ? parsedRaw
+    : {
+      ...parsedContextual,
+      airDate: parsedContextual.airDate ?? parsedRaw.airDate,
+      part: parsedContextual.part ?? parsedRaw.part,
+    };
   const parsedAirDate = episode.airDate === null
     ? null
-    : parseEpisode(episode.airDate, { mediaType: media.mediaType });
+    : parseEpisode(episode.airDate, {
+      mediaType: media.mediaType,
+      fallbackYear: media.releaseYear,
+    });
   const semanticAirDate = parsed.airDate ?? (
     parsedAirDate?.numberKind === 'date' ? parsedAirDate.airDate : null
   );

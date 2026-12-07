@@ -533,7 +533,7 @@ var EntityResolver = class {
 
 // src/core/episode/episode-parser.ts
 var NUMBER_TOKEN = "[\u3007\u96F6\u4E00\u4E8C\u4E24\u4E09\u56DB\u4E94\u516D\u4E03\u516B\u4E5D\u5341\u767E\u5343\\d]+";
-var TECHNICAL_TOKEN_PATTERN = /(?:1080p|720p|2160p|4k|8k|h\.?264|h\.?265|hevc|av1|10bit|hdr|dolby|aac|国语|粤语|中字|双语|bd|bluray|web-?dl|webrip|线路\s*\d+|备用|高清|超清)/giu;
+var TECHNICAL_TOKEN_PATTERN = /(?:1080p|720p|2160p|4k|8k|h\.?264|h\.?265|hevc|av1|10bit|hdr|dolby|aac|国语|粤语|中字|双语|bd|bluray|web-?dl|webrip|线路\s*\d+|备用|高清|超清|完结|更新至|纯享版|纯净版)/giu;
 function validPositiveEpisodeNumber(value) {
   return Number.isSafeInteger(value) && value > 0 && value <= 1e5;
 }
@@ -549,7 +549,7 @@ function asIsoDate(year, month, day) {
   }
   return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
-function extractBroadcastDate(value) {
+function extractBroadcastDate(value, options = {}) {
   const separated = /(?<!\d)((?:19|20)\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})(?:日)?(?!\d)/u.exec(value);
   if (separated) {
     const airDate = asIsoDate(Number(separated[1]), Number(separated[2]), Number(separated[3]));
@@ -560,19 +560,46 @@ function extractBroadcastDate(value) {
     const airDate = asIsoDate(Number(compact[1]), Number(compact[2]), Number(compact[3]));
     if (airDate) return { airDate, matched: compact[0] };
   }
+  const fallbackYear = options.fallbackYear;
+  if (options.mediaType === "variety" && typeof fallbackYear === "number" && Number.isSafeInteger(fallbackYear) && fallbackYear >= 1900 && fallbackYear <= 2099) {
+    const chineseMonthDay = /(?<!\d)(\d{1,2})月(\d{1,2})[日号期]?(?!\d)/u.exec(value);
+    if (chineseMonthDay) {
+      const airDate = asIsoDate(fallbackYear, Number(chineseMonthDay[1]), Number(chineseMonthDay[2]));
+      if (airDate) return { airDate, matched: chineseMonthDay[0] };
+    }
+    const dashedMonthDay = /(?:^|[^\d-])(\d{2})[-/.](\d{2})(?:期)?(?=$|[^\d-])/u.exec(value);
+    if (dashedMonthDay) {
+      const airDate = asIsoDate(fallbackYear, Number(dashedMonthDay[1]), Number(dashedMonthDay[2]));
+      if (airDate) return { airDate, matched: dashedMonthDay[0].trim() };
+    }
+  }
   return null;
 }
 function extractPart(value) {
-  const upper = /(?:上篇|上部|上集|上期)(?:版)?/u.exec(value);
-  if (upper) return { part: "upper", matched: upper[0] };
-  const lower = /(?:下篇|下部|下集|下期)(?:版)?/u.exec(value);
-  if (lower) return { part: "lower", matched: lower[0] };
+  const upperExplicit = /(?:上篇|上部|上集|上期|上卷)(?:版)?/u.exec(value);
+  if (upperExplicit) return { part: "upper", matched: upperExplicit[0] };
+  const middleExplicit = /(?:中篇|中部|中集|中期)(?:版)?/u.exec(value);
+  if (middleExplicit) return { part: "middle", matched: middleExplicit[0] };
+  const lowerExplicit = /(?:下篇|下部|下集|下期|下卷)(?:版)?/u.exec(value);
+  if (lowerExplicit) return { part: "lower", matched: lowerExplicit[0] };
+  const bracketed = /[（(【\[]\s*([上中下])(?:篇|部|集|期)?\s*[）)\]】]/u.exec(value);
+  if (bracketed) {
+    const marker = bracketed[1];
+    const part = marker === "\u4E0A" ? "upper" : marker === "\u4E2D" ? "middle" : "lower";
+    return { part, matched: bracketed[0] };
+  }
+  const anchoredSingle = /(?:期|集|话|日|完结|\d{4}[-/.]?\d{2}[-/.]?\d{2})\s*([上中下])(?=$|[\s\-_—|/：:，,。.;；(（【\[]|版|完结)/u.exec(value);
+  if (anchoredSingle) {
+    const marker = anchoredSingle[1];
+    const part = marker === "\u4E0A" ? "upper" : marker === "\u4E2D" ? "middle" : "lower";
+    return { part, matched: marker ?? "" };
+  }
   const english = /\bPart\s*0*(\d{1,3})\b/iu.exec(value);
   if (english) return { part: Number(english[1]), matched: english[0] };
   return null;
 }
 function extractContentMarker(value) {
-  const preview = /(?:预告(?:片)?|先导片|先行片|\btrailer\b|\bteaser\b|\bPV\s*\d*\b)/iu.exec(value);
+  const preview = /(?:预告(?:片)?|先导片|先行片|抢先看|\btrailer\b|\bteaser\b|\bPV\s*\d*\b)/iu.exec(value);
   if (preview) {
     return {
       contentType: "preview",
@@ -614,7 +641,7 @@ function extractContentMarker(value) {
       evidenceCode: "special_marker"
     };
   }
-  const extra = /(?:番外|加更(?:版)?|花絮|幕后|特典|彩蛋|特别节目|制作特辑|片段|\bextra\b|\bbonus\b|\bclip\b)/iu.exec(value);
+  const extra = /(?:番外|会员加更|加更(?:版)?|花絮|幕后|特典|彩蛋|特别节目|制作特辑|未播(?:片段|花絮)?|片段|\bextra\b|\bbonus\b|\bclip\b)/iu.exec(value);
   if (extra) {
     return {
       contentType: "special",
@@ -634,19 +661,30 @@ function extractContentMarker(value) {
       evidenceCode: "special_marker"
     };
   }
-  const movie = /(?:电影正片|電影正片|完整版|正片|剧场版|電影版|电影版)/u.exec(value);
-  if (movie) {
+  const strictMovie = /(?:电影正片|電影正片|剧场版|電影版|电影版)/u.exec(value);
+  if (strictMovie) {
     return {
       contentType: "movie",
       specialKind: null,
       specialNumber: null,
-      matched: movie[0],
+      matched: strictMovie[0],
       evidenceCode: "movie_marker"
+    };
+  }
+  const softMovie = /(?:完整版|正片)/u.exec(value);
+  if (softMovie) {
+    return {
+      contentType: "movie",
+      specialKind: null,
+      specialNumber: null,
+      matched: softMovie[0],
+      evidenceCode: "movie_marker",
+      softMovieLabel: true
     };
   }
   return null;
 }
-function extractNumericIdentity(value) {
+function extractNumericIdentity(value, allowPureNumeric = true) {
   const seasonEpisode = /S\s*0*(\d{1,3})\s*E(?:P)?\s*0*(\d{1,5})(?!\d)/iu.exec(value);
   if (seasonEpisode) {
     const season = Number(seasonEpisode[1]);
@@ -718,18 +756,34 @@ function extractNumericIdentity(value) {
       };
     }
   }
-  const pureNumeric = /^0*(\d{1,8})$/u.exec(value.trim());
-  if (pureNumeric) {
-    const number = Number(pureNumeric[1]);
-    if (validPositiveEpisodeNumber(number) && !(number >= 1900 && number <= 2099)) {
+  const suffixIssue = /(?:^|[^\d])0*(\d{1,3})\s*期(?!\d)/u.exec(value);
+  if (suffixIssue) {
+    const number = Number(suffixIssue[1]);
+    if (validPositiveEpisodeNumber(number)) {
       return {
         number,
-        kind: "episode",
+        kind: "issue",
         season: null,
-        matched: pureNumeric[0],
-        confidence: "medium",
-        evidenceCode: "pure_numeric_label"
+        matched: suffixIssue[0].trim(),
+        confidence: "high",
+        evidenceCode: "explicit_issue_label"
       };
+    }
+  }
+  if (allowPureNumeric) {
+    const pureNumeric = /^0*(\d{1,8})$/u.exec(value.trim());
+    if (pureNumeric) {
+      const number = Number(pureNumeric[1]);
+      if (validPositiveEpisodeNumber(number) && !(number >= 1900 && number <= 2099)) {
+        return {
+          number,
+          kind: "episode",
+          season: null,
+          matched: pureNumeric[0],
+          confidence: "medium",
+          evidenceCode: "pure_numeric_label"
+        };
+      }
     }
   }
   return null;
@@ -749,10 +803,12 @@ function parseEpisode(rawName, options = {}) {
   const value = raw.normalize("NFKC").trim();
   const evidence = [];
   const uncertainTokens = [];
-  const date = extractBroadcastDate(value);
+  const date = extractBroadcastDate(value, options);
   const part = extractPart(value);
-  const marker = extractContentMarker(value);
-  const numeric = date ? null : extractNumericIdentity(value);
+  const rawMarker = extractContentMarker(value);
+  const numericSource = date ? value.replace(date.matched, " ") : value;
+  const numeric = extractNumericIdentity(numericSource, !date);
+  const marker = rawMarker?.softMovieLabel && (date !== null || numeric !== null || options.mediaType === "variety") ? null : rawMarker;
   if (date) {
     evidence.push({
       code: "broadcast_date",
@@ -790,9 +846,9 @@ function parseEpisode(rawName, options = {}) {
   if (!marker && date) contentType = "regular";
   if (!marker && isTechnicalOnly && options.mediaType === "movie") contentType = "movie";
   const nonRegularMarker = marker !== null && marker.contentType !== "regular";
-  const episodeNumber = nonRegularMarker || date ? null : numeric?.number ?? null;
+  const episodeNumber = nonRegularMarker ? null : numeric?.number ?? null;
   const numberKind = date ? "date" : marker?.contentType === "special" ? "special" : episodeNumber !== null ? numeric?.kind ?? "episode" : "none";
-  const consumed = [date?.matched ?? "", marker?.matched ?? "", numeric?.matched ?? "", part?.matched ?? ""];
+  const consumed = [date?.matched ?? "", rawMarker?.matched ?? "", numeric?.matched ?? "", part?.matched ?? ""];
   if (nonRegularMarker && numeric) {
     uncertainTokens.push(numeric.matched);
   }
@@ -811,7 +867,7 @@ function parseEpisode(rawName, options = {}) {
     contentType,
     seasonNumber: numeric?.season ?? null,
     episodeNumber,
-    absoluteNumber: numeric?.kind === "episode" && numeric.season === null ? numeric.number : null,
+    absoluteNumber: numeric?.kind === "episode" && numeric.season === null && !date ? numeric.number : null,
     specialNumber: marker?.specialNumber ?? null,
     specialKind: marker?.specialKind ?? null,
     airDate: date?.airDate ?? null,
@@ -819,7 +875,7 @@ function parseEpisode(rawName, options = {}) {
     part: part?.part ?? null,
     numberKind,
     confidence,
-    ambiguous: numeric?.evidenceCode === "pure_numeric_label" || nonRegularMarker && numeric !== null || part !== null && numeric === null && date === null || marker?.contentType === "special" && marker.specialNumber === null,
+    ambiguous: numeric?.evidenceCode === "pure_numeric_label" || nonRegularMarker && numeric !== null || part !== null && numeric === null && date === null || marker?.contentType === "special" && marker.specialNumber === null && date === null,
     evidence,
     uncertainTokens
   };
@@ -843,16 +899,33 @@ function compatibleContentType(left, right) {
 function compatibleSeason(left, right) {
   return left.seasonNumber === null || right.seasonNumber === null || left.seasonNumber === right.seasonNumber;
 }
+function compatiblePart(left, right) {
+  if (left.part === right.part) return "exact";
+  if (left.part !== null && right.part !== null) return "conflict";
+  return "one_sided";
+}
+function compatibleNumberKind(left, right) {
+  if (left.numberKind === right.numberKind) return true;
+  const episodicKinds = /* @__PURE__ */ new Set(["episode", "issue", "date"]);
+  return episodicKinds.has(left.numberKind) && episodicKinds.has(right.numberKind);
+}
 function matchCandidate(source, target, targetIndex) {
   if (!compatibleContentType(source, target)) return null;
+  const partMatch = compatiblePart(source, target);
+  if (partMatch === "conflict") return null;
+  if (source.airDate !== null && target.airDate !== null && source.airDate !== target.airDate) {
+    return null;
+  }
+  const rank = partMatch === "exact" ? 3 : 2;
+  const mappingState = partMatch === "exact" ? "confirmed" : "supported";
   if (source.airDate !== null && target.airDate !== null && source.airDate === target.airDate) {
     return {
       targetIndex,
-      rank: 3,
-      mappingState: "confirmed",
+      rank,
+      mappingState,
       evidence: [{
         code: "exact_air_date",
-        reason: `Both entries identify broadcast date ${source.airDate}`,
+        reason: partMatch === "exact" && source.part !== null ? `Both entries identify broadcast date ${source.airDate} (part ${String(source.part)})` : `Both entries identify broadcast date ${source.airDate}`,
         targetIndex
       }]
     };
@@ -860,8 +933,8 @@ function matchCandidate(source, target, targetIndex) {
   if (source.absoluteNumber !== null && target.absoluteNumber !== null && source.absoluteNumber === target.absoluteNumber && compatibleSeason(source, target)) {
     return {
       targetIndex,
-      rank: 3,
-      mappingState: "confirmed",
+      rank,
+      mappingState,
       evidence: [{
         code: "exact_absolute_number",
         reason: `Both entries identify absolute episode ${source.absoluteNumber}`,
@@ -869,13 +942,13 @@ function matchCandidate(source, target, targetIndex) {
       }]
     };
   }
-  if (source.episodeNumber !== null && target.episodeNumber !== null && source.episodeNumber === target.episodeNumber && source.numberKind === target.numberKind && compatibleSeason(source, target)) {
-    const isIssue = source.numberKind === "issue";
+  if (source.episodeNumber !== null && target.episodeNumber !== null && source.episodeNumber === target.episodeNumber && compatibleNumberKind(source, target) && compatibleSeason(source, target)) {
+    const isIssue = source.numberKind === "issue" || target.numberKind === "issue";
     const seasonDescription = source.seasonNumber !== null && target.seasonNumber !== null ? ` in season ${source.seasonNumber}` : "";
     return {
       targetIndex,
-      rank: 3,
-      mappingState: "confirmed",
+      rank,
+      mappingState,
       evidence: [{
         code: isIssue ? "exact_issue_number" : "exact_episode_number",
         reason: `Both entries identify ${isIssue ? "issue" : "episode"} ${source.episodeNumber}${seasonDescription}`,
@@ -1147,8 +1220,8 @@ function sameSourceCoordinate(left, right) {
 function matchingSourceIndices(sourceEpisode, sourceSequence) {
   return sourceSequence.flatMap((candidate, index) => sameSourceCoordinate(candidate, sourceEpisode) ? [index] : []);
 }
-function canonicalAsParsedEpisode(episode) {
-  const parsedTitle = parseEpisode(episode.episodeTitle ?? "");
+function canonicalAsParsedEpisode(episode, mediaType, fallbackYear) {
+  const parsedTitle = parseEpisode(episode.episodeTitle ?? "", { mediaType, fallbackYear });
   const contentType = episode.contentType === "unknown" ? parsedTitle.contentType : episode.contentType;
   const seasonNumber = episode.seasonNumber ?? parsedTitle.seasonNumber;
   const episodeNumber = episode.episodeNumber ?? parsedTitle.episodeNumber;
@@ -1269,7 +1342,7 @@ function mappedResult(input, alignment, targetIndices, state, evidence) {
 }
 function resolveEpisode(input) {
   const sourceEntries = input.sourceSequence.map((episode) => episode.parsedEpisodeInfo);
-  const targetEntries = input.candidateEpisodes.map(canonicalAsParsedEpisode);
+  const targetEntries = input.candidateEpisodes.map((episode) => canonicalAsParsedEpisode(episode, input.canonicalMedia.mediaType, input.canonicalMedia.releaseYear));
   const verified = prepareVerifiedMappings(input);
   const alignment = alignEpisodeSequences(sourceEntries, targetEntries, verified.anchors);
   const sourceIndices = matchingSourceIndices(input.sourceEpisode, input.sourceSequence);
@@ -1455,7 +1528,7 @@ function classifyMediaTypeLabels(values, options = {}) {
   const hasMovieCategory = hasBoundedMovieCategory(value);
   if (hasAnimation && hasMovie) return "movie";
   if (hasAnimation) return "anime";
-  if (/(?:综艺|綜藝|真人秀|\bvariety\b)/iu.test(value)) return "variety";
+  if (/(?:综艺|綜藝|真人秀|脱口秀|脫口秀|晚会|晚會|选秀|選秀|访谈节目|訪談節目|\bvariety\b|\breality\b|\btalk\s*show\b)/iu.test(value)) return "variety";
   if (/(?:纪录片|紀錄片|记录片|紀錄|纪录|\bdocumentary\b)/iu.test(value)) return "documentary";
   if (hasMovie) return "movie";
   if (hasSeries) return "series";
@@ -2714,7 +2787,10 @@ function contextualEpisodeIdentityToken(rawEpisodeTitle, media, candidateIdentit
   return null;
 }
 function parsedCanonicalEpisode(episode, media) {
-  const parsedTitle = parseEpisode(episode.episodeTitle ?? "", { mediaType: media.mediaType });
+  const parsedTitle = parseEpisode(episode.episodeTitle ?? "", {
+    mediaType: media.mediaType,
+    fallbackYear: media.releaseYear
+  });
   const contentType = episode.contentType === "unknown" ? parsedTitle.contentType : episode.contentType;
   const seasonNumber = episode.seasonNumber ?? parsedTitle.seasonNumber;
   const episodeNumber = episode.episodeNumber ?? parsedTitle.episodeNumber;
@@ -2765,10 +2841,23 @@ function adaptDanmuEpisode(episode, media, coordinate, candidateIdentityTitles) 
     media,
     candidateIdentityTitles
   );
-  const parsed = parseEpisode(contextualIdentity ?? episode.episodeTitle, {
-    mediaType: media.mediaType
+  const parsedRaw = parseEpisode(episode.episodeTitle, {
+    mediaType: media.mediaType,
+    fallbackYear: media.releaseYear
   });
-  const parsedAirDate = episode.airDate === null ? null : parseEpisode(episode.airDate, { mediaType: media.mediaType });
+  const parsedContextual = contextualIdentity === null ? null : parseEpisode(contextualIdentity, {
+    mediaType: media.mediaType,
+    fallbackYear: media.releaseYear
+  });
+  const parsed = parsedContextual === null ? parsedRaw : {
+    ...parsedContextual,
+    airDate: parsedContextual.airDate ?? parsedRaw.airDate,
+    part: parsedContextual.part ?? parsedRaw.part
+  };
+  const parsedAirDate = episode.airDate === null ? null : parseEpisode(episode.airDate, {
+    mediaType: media.mediaType,
+    fallbackYear: media.releaseYear
+  });
   const semanticAirDate = parsed.airDate ?? (parsedAirDate?.numberKind === "date" ? parsedAirDate.airDate : null);
   const rawTitle = episode.episodeTitle.trim();
   const canonical = {
@@ -3581,7 +3670,10 @@ function createDanmakuPlaybackContext(input) {
   );
   const drafts = input.episodes.map((episode2) => {
     const rawLabel = stringValue3(episode2.name);
-    const labelParsed = parseEpisode(rawLabel, { mediaType: normalized.mediaType });
+    const labelParsed = parseEpisode(rawLabel, {
+      mediaType: normalized.mediaType,
+      fallbackYear: releaseYear
+    });
     const labelIsWorkTitle = mediaTitleIdentities.has(normalizedTitleIdentity(rawLabel));
     const structurallyUniqueMovieItem = normalized.mediaType === "movie" && input.episodes.length === 1 && episode2.url.trim() !== "" && (!hasExplicitWholeMediaContradiction3(labelParsed) || labelIsWorkTitle);
     const parsed = structurallyUniqueMovieItem ? asStructurallyUniqueMovieItem(labelParsed) : labelParsed;

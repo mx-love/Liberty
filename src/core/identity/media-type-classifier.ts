@@ -72,7 +72,7 @@ export function classifyMediaTypeLabels(
   // evidence on SourceRecord/DanmakuMediaCandidate.
   if (hasAnimation && hasMovie) return 'movie';
   if (hasAnimation) return 'anime';
-  if (/(?:综艺|綜藝|真人秀|\bvariety\b)/iu.test(value)) return 'variety';
+  if (/(?:综艺|綜藝|真人秀|脱口秀|脫口秀|晚会|晚會|选秀|選秀|访谈节目|訪談節目|\bvariety\b|\breality\b|\btalk\s*show\b)/iu.test(value)) return 'variety';
   if (/(?:纪录片|紀錄片|记录片|紀錄|纪录|\bdocumentary\b)/iu.test(value)) return 'documentary';
   if (hasMovie) return 'movie';
   // A bounded AppleCMS movie category is weaker than explicit episodic or

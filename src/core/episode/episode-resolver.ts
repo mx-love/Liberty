@@ -42,8 +42,12 @@ function matchingSourceIndices(
     sameSourceCoordinate(candidate, sourceEpisode) ? [index] : []);
 }
 
-function canonicalAsParsedEpisode(episode: CanonicalEpisode): ParsedEpisodeInfo {
-  const parsedTitle = parseEpisode(episode.episodeTitle ?? '');
+function canonicalAsParsedEpisode(
+  episode: CanonicalEpisode,
+  mediaType?: EpisodeResolutionInput['canonicalMedia']['mediaType'],
+  fallbackYear?: number | null,
+): ParsedEpisodeInfo {
+  const parsedTitle = parseEpisode(episode.episodeTitle ?? '', { mediaType, fallbackYear });
   const contentType = episode.contentType === 'unknown'
     ? parsedTitle.contentType
     : episode.contentType;
@@ -228,7 +232,8 @@ function mappedResult(
 
 export function resolveEpisode(input: EpisodeResolutionInput): EpisodeResolution {
   const sourceEntries = input.sourceSequence.map((episode) => episode.parsedEpisodeInfo);
-  const targetEntries = input.candidateEpisodes.map(canonicalAsParsedEpisode);
+  const targetEntries = input.candidateEpisodes.map((episode) =>
+    canonicalAsParsedEpisode(episode, input.canonicalMedia.mediaType, input.canonicalMedia.releaseYear));
   const verified = prepareVerifiedMappings(input);
   const alignment = alignEpisodeSequences(sourceEntries, targetEntries, verified.anchors);
   const sourceIndices = matchingSourceIndices(input.sourceEpisode, input.sourceSequence);

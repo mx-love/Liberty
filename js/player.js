@@ -3801,38 +3801,46 @@ function initPlayerInternal(videoUrl, ownership) {
     // ✅ 在这里添加移动端检测
     const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
 
-    // 🎬 Netflix 风格的 HLS 配置（激进清理 + 快速切换）
+    // 🎬 面向采集站 CDN 抖动的稳健 HLS 配置（加大缓冲 + 平滑跨洞 + 预拉分片）
 	const hlsConfig = {
 		debug: false,
 		loader: adFilteringEnabled ? CustomHlsJsLoader : Hls.DefaultConfig.loader,
 		enableWorker: true,
 		lowLatencyMode: false,
 
-		// 🔥 Netflix 策略：只保留必要缓冲
-		backBufferLength: isMobileDevice ? 30 : 60,   // 移动端只保留 30 秒回看缓冲
-		maxBufferLength: isMobileDevice ? 20 : 30,    // 移动端前向缓冲 20 秒
-		maxMaxBufferLength: isMobileDevice ? 40 : 60,
+		// 适度扩大前向缓冲与最大缓冲上限，抵抗慢速/抖动节点
+		backBufferLength: isMobileDevice ? 30 : 60,
+		maxBufferLength: isMobileDevice ? 30 : 60,
+		maxMaxBufferLength: isMobileDevice ? 60 : 120,
 		maxBufferSize: isMobileDevice
-			? 30 * 1000 * 1000   // 移动端 30MB
-			: 50 * 1000 * 1000,  // 桌面端 50MB
-		maxBufferHole: 0.3,              // 更小的容错空间
+			? 50 * 1000 * 1000   // 移动端 50MB
+			: 100 * 1000 * 1000, // 桌面端 100MB
+		maxBufferHole: 0.8,              // 容忍采集站常见 0.4~0.7s PTS 缝隙，减少假卡顿
+		nudgeOffset: 0.2,
+		nudgeMaxRetry: 6,
+		startFragPrefetch: true,         // 预拉取下一个分片，降低起播后二次卡顿
+		maxStarvationDelay: 4,
+		maxLoadingDelay: 4,
 
-		// 🚀 快速重试（提升切换速度）
-		fragLoadingMaxRetry: 4,          // 减少重试次数
+		// 稳健重试与超时配置（避免慢 CDN 稍有延迟即被中断）
+		fragLoadingTimeOut: 20000,
+		fragLoadingMaxRetry: 6,
 		fragLoadingMaxRetryTimeout: 32000,
-		fragLoadingRetryDelay: 500,      // 更快的重试
-		manifestLoadingMaxRetry: 2,
-		manifestLoadingRetryDelay: 500,
-		levelLoadingMaxRetry: 3,
-		levelLoadingRetryDelay: 500,
+		fragLoadingRetryDelay: 800,
+		manifestLoadingTimeOut: 15000,
+		manifestLoadingMaxRetry: 3,
+		manifestLoadingRetryDelay: 600,
+		levelLoadingTimeOut: 15000,
+		levelLoadingMaxRetry: 4,
+		levelLoadingRetryDelay: 600,
 
 		startLevel: -1,
-		abrEwmaDefaultEstimate: 500000,
-		abrBandWidthFactor: 0.95,
+		abrEwmaDefaultEstimate: 2000000,
+		abrBandWidthFactor: 0.9,
 		abrBandWidthUpFactor: 0.7,
 		abrMaxWithRealBitrate: true,
 		stretchShortVideoTrack: true,
-		appendErrorMaxRetry: 3,
+		appendErrorMaxRetry: 4,
 		liveSyncDurationCount: 3,
 		liveDurationInfinity: false
 	};
@@ -3952,9 +3960,16 @@ function initPlayerInternal(videoUrl, ownership) {
                 // 跟踪视频是否出现bufferAppendError
                 let bufferAppendErrorCount = 0;
                 let manifestStartedAt = 0;
-                let networkRecoveryAttempted = false;
-                let mediaRecoveryAttempted = false;
+                let networkRecoveryCount = 0;
+                let lastNetworkRecoveryAt = 0;
+                let mediaRecoveryCount = 0;
+                let lastMediaRecoveryAt = 0;
                 let bufferAppendRecoveryAttempted = false;
+                let lastStallNudgeAt = 0;
+                let lastStallReloadAt = 0;
+                const MAX_NETWORK_RECOVERIES = 4;
+                const MAX_MEDIA_RECOVERIES = 3;
+                const RECOVERY_COOLDOWN_MS = 8000;
 
                 const addObservedHlsListener = (eventName, handler) => {
                     if (eventName) videoPlayer.addHlsEventListener(hls, eventName, (...args) => {
@@ -4164,33 +4179,73 @@ function initPlayerInternal(videoUrl, ownership) {
                         }
                     }
 
+                    // 主动自愈非致命卡顿：跨过时间戳微空洞或唤醒缓冲加载
+                    if (!data.fatal && data.details === 'bufferStalledError' && video && !video.paused && !video.seeking) {
+                        const nowMs = Date.now();
+                        const currentTime = Number(video.currentTime) || 0;
+                        let jumpedHole = false;
+                        try {
+                            const ranges = video.buffered;
+                            for (let idx = 0; idx < ranges.length; idx += 1) {
+                                const rangeStart = ranges.start(idx);
+                                const rangeEnd = ranges.end(idx);
+                                if (rangeStart > currentTime + 0.05 && rangeStart - currentTime <= 3.0 && rangeEnd > rangeStart + 0.2) {
+                                    if (nowMs - lastStallNudgeAt >= 2000) {
+                                        lastStallNudgeAt = nowMs;
+                                        video.currentTime = rangeStart + 0.05;
+                                        jumpedHole = true;
+                                        recordPlayerTelemetry(hlsOwnership, 'hls-recovery', {
+                                            recoveryReason: 'buffer-hole-nudge',
+                                            recoveryOutcome: 'seek-over-hole',
+                                            holeSeconds: Number((rangeStart - currentTime).toFixed(2)),
+                                        });
+                                    }
+                                    break;
+                                }
+                            }
+                        } catch (nudgeError) {
+                            // 忽略无效 buffered 状态
+                        }
+                        if (!jumpedHole && nowMs - lastStallReloadAt >= 4000) {
+                            lastStallReloadAt = nowMs;
+                            try {
+                                hls.startLoad();
+                            } catch (reloadError) {
+                                // 忽略
+                            }
+                        }
+                    }
+
                     if (data.fatal) {
                         scheduleCurrentPlayerRecovery(hlsOwnership.url, hlsOwnership, `hls:${data.type || 'fatal'}`);
+                        const nowMs = Date.now();
                         switch (data.type) {
                             case Hls.ErrorTypes.NETWORK_ERROR:
-                                if (!networkRecoveryAttempted) {
-                                    networkRecoveryAttempted = true;
+                                if (networkRecoveryCount < MAX_NETWORK_RECOVERIES && nowMs - lastNetworkRecoveryAt >= RECOVERY_COOLDOWN_MS) {
+                                    networkRecoveryCount += 1;
+                                    lastNetworkRecoveryAt = nowMs;
                                     hls.startLoad();
                                     recordPlayerTelemetry(hlsOwnership, 'hls-recovery', {
-                                        recoveryAttempt: 1,
+                                        recoveryAttempt: networkRecoveryCount,
                                         recoveryReason: 'fatal-network-error',
                                         recoveryOutcome: 'restart-load',
                                     });
-                                } else if (!errorDisplayed) {
+                                } else if (networkRecoveryCount >= MAX_NETWORK_RECOVERIES && !errorDisplayed) {
                                     errorDisplayed = true;
                                     showError('视频网络加载持续失败，请尝试切换资源');
                                 }
                                 break;
                             case Hls.ErrorTypes.MEDIA_ERROR:
-                                if (!mediaRecoveryAttempted) {
-                                    mediaRecoveryAttempted = true;
+                                if (mediaRecoveryCount < MAX_MEDIA_RECOVERIES && nowMs - lastMediaRecoveryAt >= RECOVERY_COOLDOWN_MS) {
+                                    mediaRecoveryCount += 1;
+                                    lastMediaRecoveryAt = nowMs;
                                     hls.recoverMediaError();
                                     recordPlayerTelemetry(hlsOwnership, 'hls-recovery', {
-                                        recoveryAttempt: 1,
+                                        recoveryAttempt: mediaRecoveryCount,
                                         recoveryReason: 'fatal-media-error',
                                         recoveryOutcome: 'recover-media-error',
                                     });
-                                } else if (!errorDisplayed) {
+                                } else if (mediaRecoveryCount >= MAX_MEDIA_RECOVERIES && !errorDisplayed) {
                                     errorDisplayed = true;
                                     showError('视频媒体解码持续失败，可能是格式不兼容');
                                 }
@@ -4746,24 +4801,117 @@ class CustomHlsJsLoader extends Hls.DefaultConfig.loader {
     }
 }
 
-// 过滤可疑的广告内容
+// 安全过滤 M3U8 中间插播的异构短广告块（绝不孤立删除 #EXT-X-DISCONTINUITY 以免导致 MSE 时间轴卡死）
+function getSegmentPathSignature(uri) {
+    const clean = String(uri || '').trim().split('?')[0];
+    if (!clean) return '';
+    const lastSlash = clean.lastIndexOf('/');
+    return lastSlash > 0 ? clean.slice(0, lastSlash) : '';
+}
+
 function filterAdsFromM3U8(m3u8Content, strictMode = false) {
-    if (!m3u8Content) return '';
+    if (!m3u8Content || !m3u8Content.includes('#EXT-X-DISCONTINUITY')) {
+        return m3u8Content || '';
+    }
 
-    // 按行分割M3U8内容
-    const lines = m3u8Content.split('\n');
-    const filteredLines = [];
+    const lines = m3u8Content.split(/\r?\n/);
+    const headerLines = [];
+    const blocks = [];
+    let currentBlock = null;
 
-    for (let i = 0; i < lines.length; i++) {
+    for (let i = 0; i < lines.length; i += 1) {
         const line = lines[i];
+        const trimmed = line.trim();
 
-        // 只过滤#EXT-X-DISCONTINUITY标识
-        if (!line.includes('#EXT-X-DISCONTINUITY')) {
-            filteredLines.push(line);
+        if (!currentBlock) {
+            if (trimmed.startsWith('#EXTINF:') || trimmed === '#EXT-X-DISCONTINUITY') {
+                currentBlock = { lines: [], duration: 0, signatures: new Map(), hasMedia: false };
+                blocks.push(currentBlock);
+            } else {
+                headerLines.push(line);
+                continue;
+            }
+        }
+
+        if (trimmed === '#EXT-X-DISCONTINUITY') {
+            if (currentBlock.hasMedia) {
+                currentBlock = { lines: [], duration: 0, signatures: new Map(), hasMedia: false };
+                blocks.push(currentBlock);
+            }
+            continue;
+        }
+
+        if (trimmed === '#EXT-X-ENDLIST') {
+            continue;
+        }
+
+        currentBlock.lines.push(line);
+        if (trimmed.startsWith('#EXTINF:')) {
+            const sec = parseFloat(trimmed.slice('#EXTINF:'.length));
+            if (Number.isFinite(sec) && sec > 0) {
+                currentBlock.duration += sec;
+            }
+        } else if (trimmed && !trimmed.startsWith('#')) {
+            currentBlock.hasMedia = true;
+            const sig = getSegmentPathSignature(trimmed);
+            if (sig) {
+                currentBlock.signatures.set(sig, (currentBlock.signatures.get(sig) || 0) + 1);
+            }
         }
     }
 
-    return filteredLines.join('\n');
+    const mediaBlocks = blocks.filter((b) => b.hasMedia);
+    if (mediaBlocks.length < 3) {
+        return m3u8Content;
+    }
+
+    let mainSig = '';
+    let longestDuration = -1;
+    for (const block of mediaBlocks) {
+        if (block.duration > longestDuration) {
+            longestDuration = block.duration;
+            let bestSig = '';
+            let bestCount = 0;
+            for (const [sig, count] of block.signatures.entries()) {
+                if (count > bestCount) {
+                    bestCount = count;
+                    bestSig = sig;
+                }
+            }
+            mainSig = bestSig;
+        }
+    }
+
+    const keptBlocks = [];
+    let removedAny = false;
+    for (let idx = 0; idx < mediaBlocks.length; idx += 1) {
+        const block = mediaBlocks[idx];
+        const isMiddleBlock = idx > 0 && idx < mediaBlocks.length - 1;
+        const isShortAdCandidate = block.duration > 0 && block.duration <= 30;
+        const hasDifferentPath = mainSig && block.signatures.size > 0 && !block.signatures.has(mainSig);
+
+        if (strictMode && isMiddleBlock && isShortAdCandidate && hasDifferentPath) {
+            removedAny = true;
+            continue;
+        }
+        keptBlocks.push(block);
+    }
+
+    if (!removedAny) {
+        return m3u8Content;
+    }
+
+    const output = [...headerLines];
+    keptBlocks.forEach((block, idx) => {
+        if (idx > 0) {
+            output.push('#EXT-X-DISCONTINUITY');
+        }
+        output.push(...block.lines);
+    });
+    if (m3u8Content.includes('#EXT-X-ENDLIST')) {
+        output.push('#EXT-X-ENDLIST');
+    }
+    return output.join('\n');
 }
 
 
