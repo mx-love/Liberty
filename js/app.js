@@ -1200,15 +1200,90 @@ function toggleIrrelevantSearchResults() {
     applySearchFilters(true);
 }
 
+function getTypeFilterOptions(results) {
+    const labelMap = {
+        movie: '电影',
+        series: '电视剧',
+        anime: '动漫',
+        variety: '综艺',
+    };
+    const counts = new Map();
+    results.forEach(item => {
+        const type = getSearchResultType(item);
+        if (labelMap[type]) {
+            counts.set(type, (counts.get(type) || 0) + 1);
+        }
+    });
+    return ['movie', 'series', 'anime', 'variety']
+        .filter(key => counts.has(key))
+        .map(key => ({ key, label: labelMap[key], count: counts.get(key) }));
+}
+
+function getYearFilterOptions(results) {
+    const yearCounts = new Map();
+    let unknownCount = 0;
+    results.forEach(item => {
+        const year = item._resultYear !== undefined ? item._resultYear : getResultYear(item);
+        if (year >= 1900 && year <= 2100) {
+            const key = String(year);
+            yearCounts.set(key, (yearCounts.get(key) || 0) + 1);
+        } else {
+            unknownCount += 1;
+        }
+    });
+    const options = Array.from(yearCounts.entries())
+        .sort((a, b) => Number(b[0]) - Number(a[0]))
+        .map(([key, count]) => ({ key, label: `${key}年`, count }));
+    if (unknownCount > 0) {
+        options.push({ key: 'unknown', label: '未知年份', count: unknownCount });
+    }
+    return options;
+}
+
+function resetSearchFilters() {
+    searchResultFilters = {
+        sort: 'relevance',
+        type: 'all',
+        source: 'all',
+        year: 'all',
+    };
+    lastToolbarSignature = '';
+    applySearchFilters(true);
+}
+
+function setSearchSortMode(mode) {
+    if (!['relevance', 'latest', 'source'].includes(mode)) return;
+    if (searchResultFilters.sort === mode) return;
+    searchResultFilters.sort = mode;
+    lastToolbarSignature = '';
+    applySearchFilters(true);
+}
+
 function renderSearchFilterToolbar(force = false) {
     const toolbar = ensureSearchFilterToolbar();
     if (!toolbar) return;
 
     const basePool = getBaseSearchPool();
+    const types = getTypeFilterOptions(basePool);
     const sources = getSourceFilterOptions(basePool);
+    const years = getYearFilterOptions(basePool);
+
+    // 若当前选中的筛选值在最新结果中已不存在，自动复位避免空屏
+    if (searchResultFilters.type !== 'all' && !types.some(t => t.key === searchResultFilters.type)) {
+        searchResultFilters.type = 'all';
+    }
+    if (searchResultFilters.source !== 'all' && !sources.some(s => s.key === searchResultFilters.source)) {
+        searchResultFilters.source = 'all';
+    }
+    if (searchResultFilters.year !== 'all' && !years.some(y => y.key === searchResultFilters.year)) {
+        searchResultFilters.year = 'all';
+    }
+
     const signature = JSON.stringify({
         filters: searchResultFilters,
+        types: types.map(t => `${t.key}:${t.count}`),
         sources: sources.map(s => `${s.key}:${s.count}`),
+        years: years.map(y => `${y.key}:${y.count}`),
     });
 
     // 渐进加载期间若选项未变或用户正聚焦筛选框，避免打断下拉选择
@@ -1218,64 +1293,81 @@ function renderSearchFilterToolbar(force = false) {
     }
     lastToolbarSignature = signature;
 
+    const sortItems = [
+        { key: 'relevance', label: '相关优先' },
+        { key: 'latest', label: '最新优先' },
+        { key: 'source', label: '来源优先' },
+    ];
+    const sortButtons = sortItems.map(item => `
+        <button type="button"
+                class="search-sort-pill ${searchResultFilters.sort === item.key ? 'active' : ''}"
+                data-sort="${item.key}"
+                onclick="setSearchSortMode('${item.key}')">${item.label}</button>
+    `).join('');
+
+    const typeOptions = types
+        .map(t => `<option value="${escapeHtml(t.key)}" ${searchResultFilters.type === t.key ? 'selected' : ''}>${escapeHtml(t.label)} (${t.count})</option>`)
+        .join('');
     const sourceOptions = sources
         .map(source => `<option value="${escapeHtml(source.key)}" ${searchResultFilters.source === source.key ? 'selected' : ''}>${escapeHtml(source.label)} (${source.count})</option>`)
         .join('');
+    const yearOptions = years
+        .map(y => `<option value="${escapeHtml(y.key)}" ${searchResultFilters.year === y.key ? 'selected' : ''}>${escapeHtml(y.label)} (${y.count})</option>`)
+        .join('');
+
+    const hasActiveFilter = searchResultFilters.type !== 'all'
+        || searchResultFilters.source !== 'all'
+        || searchResultFilters.year !== 'all'
+        || searchResultFilters.sort !== 'relevance';
 
     toolbar.innerHTML = `
-        <div class="search-filter-group">
-            <label for="searchSortMode">排序</label>
-            <select id="searchSortMode">
-                <option value="relevance" ${searchResultFilters.sort === 'relevance' ? 'selected' : ''}>相关优先</option>
-                <option value="latest" ${searchResultFilters.sort === 'latest' ? 'selected' : ''}>最新优先</option>
-                <option value="source" ${searchResultFilters.sort === 'source' ? 'selected' : ''}>来源优先</option>
-            </select>
+        <div class="search-sort-segment" role="group" aria-label="排序方式">
+            ${sortButtons}
         </div>
-        <div class="search-filter-group">
-            <label for="searchTypeFilter">类型</label>
-            <select id="searchTypeFilter">
-                <option value="all" ${searchResultFilters.type === 'all' ? 'selected' : ''}>全部</option>
-                <option value="movie" ${searchResultFilters.type === 'movie' ? 'selected' : ''}>电影</option>
-                <option value="series" ${searchResultFilters.type === 'series' ? 'selected' : ''}>电视剧</option>
-                <option value="anime" ${searchResultFilters.type === 'anime' ? 'selected' : ''}>动漫</option>
-                <option value="variety" ${searchResultFilters.type === 'variety' ? 'selected' : ''}>综艺</option>
-            </select>
-        </div>
-        <div class="search-filter-group">
-            <label for="searchSourceFilter">来源</label>
-            <select id="searchSourceFilter">
-                <option value="all" ${searchResultFilters.source === 'all' ? 'selected' : ''}>全部来源</option>
-                ${sourceOptions}
-            </select>
-        </div>
-        <div class="search-filter-group">
-            <label for="searchYearFilter">年份</label>
-            <select id="searchYearFilter">
-                <option value="all" ${searchResultFilters.year === 'all' ? 'selected' : ''}>全部年份</option>
-                <option value="2020" ${searchResultFilters.year === '2020' ? 'selected' : ''}>2020+</option>
-                <option value="2010" ${searchResultFilters.year === '2010' ? 'selected' : ''}>2010-2019</option>
-                <option value="2000" ${searchResultFilters.year === '2000' ? 'selected' : ''}>2000-2009</option>
-                <option value="1990" ${searchResultFilters.year === '1990' ? 'selected' : ''}>1990-1999</option>
-                <option value="earlier" ${searchResultFilters.year === 'earlier' ? 'selected' : ''}>更早</option>
-                <option value="unknown" ${searchResultFilters.year === 'unknown' ? 'selected' : ''}>未知年份</option>
-            </select>
+        <div class="search-filter-controls">
+            ${types.length > 0 ? `
+            <div class="search-filter-group ${searchResultFilters.type !== 'all' ? 'is-active' : ''}">
+                <label for="searchTypeFilter">类型</label>
+                <select id="searchTypeFilter">
+                    <option value="all" ${searchResultFilters.type === 'all' ? 'selected' : ''}>全部</option>
+                    ${typeOptions}
+                </select>
+            </div>` : ''}
+            ${sources.length > 0 ? `
+            <div class="search-filter-group ${searchResultFilters.source !== 'all' ? 'is-active' : ''}">
+                <label for="searchSourceFilter">来源</label>
+                <select id="searchSourceFilter">
+                    <option value="all" ${searchResultFilters.source === 'all' ? 'selected' : ''}>全部来源</option>
+                    ${sourceOptions}
+                </select>
+            </div>` : ''}
+            ${years.length > 0 ? `
+            <div class="search-filter-group ${searchResultFilters.year !== 'all' ? 'is-active' : ''}">
+                <label for="searchYearFilter">年份</label>
+                <select id="searchYearFilter">
+                    <option value="all" ${searchResultFilters.year === 'all' ? 'selected' : ''}>全部年份</option>
+                    ${yearOptions}
+                </select>
+            </div>` : ''}
+            ${hasActiveFilter ? `
+            <button type="button" class="search-filter-reset" onclick="resetSearchFilters()" title="重置所有筛选条件">重置</button>
+            ` : ''}
         </div>
     `;
 
-    document.getElementById('searchSortMode')?.addEventListener('change', event => {
-        searchResultFilters.sort = event.target.value;
-        applySearchFilters(true);
-    });
     document.getElementById('searchTypeFilter')?.addEventListener('change', event => {
         searchResultFilters.type = event.target.value;
+        lastToolbarSignature = '';
         applySearchFilters(true);
     });
     document.getElementById('searchSourceFilter')?.addEventListener('change', event => {
         searchResultFilters.source = event.target.value;
+        lastToolbarSignature = '';
         applySearchFilters(true);
     });
     document.getElementById('searchYearFilter')?.addEventListener('change', event => {
         searchResultFilters.year = event.target.value;
+        lastToolbarSignature = '';
         applySearchFilters(true);
     });
 }
@@ -1291,8 +1383,15 @@ function getFilteredSearchResults() {
             return false;
         }
 
-        if (searchResultFilters.year !== 'all' && getYearFilterBucket(item) !== searchResultFilters.year) {
-            return false;
+        if (searchResultFilters.year !== 'all') {
+            const year = item._resultYear !== undefined ? item._resultYear : getResultYear(item);
+            if (searchResultFilters.year === 'unknown') {
+                if (year >= 1900 && year <= 2100) return false;
+            } else if (/^\d{4}$/.test(searchResultFilters.year)) {
+                if (String(year) !== searchResultFilters.year) return false;
+            } else if (getYearFilterBucket(item) !== searchResultFilters.year) {
+                return false;
+            }
         }
 
         return true;

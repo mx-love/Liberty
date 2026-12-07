@@ -100,3 +100,27 @@ test('search relevance supports multi-token title queries and exact actor/direct
   );
   assert.equal(unrelatedScore, -50);
 });
+
+test('dynamic search filter options reflect actual result types and exact years', () => {
+  const harness = createAppSearchHarness();
+  harness.context.__raw = [
+    { vod_id: '1', vod_name: '两京十五日', vod_year: '2026', type_name: '国产剧', source_code: 'guangsu', source_name: '光速' },
+    { vod_id: '2', vod_name: '两京十五日', vod_year: '2025', type_name: '国产剧', source_code: 'bfzy', source_name: '暴风资源' },
+    { vod_id: '3', vod_name: '两京十五日', vod_year: '', type_name: '电影', source_code: 'ikun', source_name: 'iKun资源' },
+  ];
+
+  const stats = harness.eval(`
+    currentSearchQuery = '两京十五日';
+    currentSearchResults = optimizeSearchResults(__raw, '两京十五日');
+    const types = getTypeFilterOptions(currentSearchResults);
+    const years = getYearFilterOptions(currentSearchResults);
+    searchResultFilters.year = '2026';
+    const only2026 = getFilteredSearchResults();
+    ({ types, years, only2026Count: only2026.length, only2026Year: only2026[0]?._resultYear });
+  `);
+
+  assert.deepEqual(Array.from(stats.types, (t) => `${t.key}:${t.count}`), ['movie:1', 'series:2']);
+  assert.deepEqual(Array.from(stats.years, (y) => `${y.key}:${y.count}`), ['2026:1', '2025:1', 'unknown:1']);
+  assert.equal(stats.only2026Count, 1);
+  assert.equal(stats.only2026Year, 2026);
+});
