@@ -647,3 +647,101 @@ test('production source-switch path contains no legacy first-result or same-inde
     assert.match(switchSource, /searchParams\.set\('title', targetVideoTitle\)/);
     assert.match(switchSource, /title:\s*targetVideoTitle/);
 });
+
+test('showSwitchResourceModal filters unrelated CMS fallback shows and ranks Core-verified candidates before manual ones', async () => {
+    const current = playbackContext({
+        sourceKey: 'ruyi',
+        vodId: '100',
+        title: '政盗鲁邦',
+        year: '2026',
+        category: '日剧',
+    });
+    const modalSource = sourceBetween(
+        playerSource,
+        'async function showSwitchResourceModal()',
+        '\nfunction showSourceSwitchEpisodeFallback('
+    );
+    const speedTested = [];
+    const modal = { classList: { remove() {} } };
+    const modalTitle = { innerHTML: '' };
+    const modalContent = { innerHTML: '' };
+
+    const context = vm.createContext({
+        console,
+        URLSearchParams,
+        LibertyCore,
+        __currentContext: current,
+        selectedAPIs: ['ruyi', 'guangsu', 'zuid', 'bfzy'],
+        customAPIs: [],
+        API_SITES: {
+            ruyi: { name: '如意资源' },
+            guangsu: { name: '光速' },
+            zuid: { name: '最大资源' },
+            bfzy: { name: '暴风资源' },
+        },
+        document: {
+            getElementById(id) {
+                if (id === 'modal') return modal;
+                if (id === 'modalTitle') return modalTitle;
+                if (id === 'modalContent') return modalContent;
+                return null;
+            },
+        },
+        window: {
+            LibertyCore,
+            location: { search: '?source=ruyi&id=100' },
+            LibertyDebug: { log() {}, warn() {} },
+        },
+        escapeHtml: (v) => String(v ?? ''),
+        escapeJsString: (v) => String(v ?? ''),
+        getSafeImageUrl: (v) => String(v ?? ''),
+        formatSpeedDisplay: (r) => `${r.speed}ms`,
+        getPlayerShortDramaCheck: () => ({ isShortDrama: false, reasons: [] }),
+        logSwitchResourceCandidateQuality() {},
+        async searchByAPIAndKeyWord(key) {
+            if (key === 'ruyi') return [{ vod_id: '100', vod_name: '政盗鲁邦', vod_year: '2026', type_name: '日剧' }];
+            if (key === 'guangsu') return [{ vod_id: '200', vod_name: '政盗鲁邦', vod_year: '2026', type_name: '日剧' }];
+            if (key === 'bfzy') return [{ vod_id: '300', vod_name: '政盗鲁邦', vod_year: '', type_name: '' }];
+            if (key === 'zuid') {
+                return [
+                    { vod_id: '401', vod_name: '此刻的生活', vod_year: '2026', type_name: '国产剧' },
+                    { vod_id: '402', vod_name: '多喜一家人', vod_year: '2026', type_name: '国产剧' },
+                    { vod_id: '403', vod_name: '法警小队第二季', vod_year: '2026', type_name: '欧美剧' },
+                ];
+            }
+            return [];
+        },
+        async testVideoSourceSpeed(key, id) {
+            speedTested.push(`${key}:${id}`);
+            const speeds = { 'ruyi:100': 1396, 'guangsu:200': 777, 'bfzy:300': 500, 'zuid:401': 676 };
+            return { speed: speeds[`${key}:${id}`] ?? 900, episodes: 8 };
+        },
+    });
+
+    vm.runInContext(`
+        let currentVideoTitle = '政盗鲁邦';
+        let currentEpisodeIndex = 0;
+        let currentEpisodes = [];
+        function getDanmuCoreRuntime() { return { core: LibertyCore }; }
+        function createProductionDanmakuContext() { return globalThis.__currentContext; }
+        function getPlayerEpisodeUrlValue(ep) { return typeof ep === 'string' ? ep : ep?.url || ''; }
+        ${adapterSource}
+        ${modalSource}
+    `, context);
+
+    await context.showSwitchResourceModal();
+
+    // Unrelated fallback dramas from zuid must be excluded BEFORE speed testing
+    assert.equal(speedTested.some((entry) => entry.startsWith('zuid:')), false);
+    assert.equal(modalContent.innerHTML.includes('此刻的生活'), false);
+    assert.equal(modalContent.innerHTML.includes('多喜一家人'), false);
+    assert.equal(modalContent.innerHTML.includes('法警小队第二季'), false);
+
+    // Core-verified guangsu (777ms) must appear before manual-required bfzy (500ms)
+    const ruyiPos = modalContent.innerHTML.indexOf('如意资源');
+    const guangsuPos = modalContent.innerHTML.indexOf('光速');
+    const bfzyPos = modalContent.innerHTML.indexOf('暴风资源');
+    assert.ok(ruyiPos !== -1 && guangsuPos !== -1 && bfzyPos !== -1);
+    assert.ok(ruyiPos < guangsuPos, 'current source must appear first');
+    assert.ok(guangsuPos < bfzyPos, 'Core-verified source must rank ahead of manual-confirmation source');
+});

@@ -6442,6 +6442,35 @@ async function showSwitchResourceModal() {
         }
         return { key: curr, name: '未知资源' };
     });
+    // 过滤掉采集站兜底返回的标题完全无关的剧（如某源搜不到时返回最新热播列表）
+    const normalizeSwitchTitle = (text) => String(text || '')
+        .normalize('NFKC')
+        .toLocaleLowerCase('zh-CN')
+        .replace(/[\s\-_.·•:：,，/\\|()（）[\]【】《》"'“”‘’]+/gu, '');
+    const normalizedCurrentTitle = normalizeSwitchTitle(currentVideoTitle);
+    const isPlausibleUncertainCandidate = ({ identity, result }) => {
+        if (identity?.decision !== 'uncertain') return false;
+        const evidence = Array.isArray(identity.resolution?.evidence)
+            ? identity.resolution.evidence
+            : (Array.isArray(identity.evidence) ? identity.evidence : []);
+        const hasTitleSupport = evidence.some((item) => (
+            (item.field === 'title' || item.field === 'alias') && item.state === 'supporting'
+        ));
+        if (hasTitleSupport) return true;
+        // 无 Core 标题支持时，仅当规范化标题存在明确包含关系（如带副标题/季后缀）才保留给人工确认
+        const candidateTitle = normalizeSwitchTitle(result?.vod_name || '');
+        if (!normalizedCurrentTitle || !candidateTitle) return false;
+        return candidateTitle.includes(normalizedCurrentTitle) || normalizedCurrentTitle.includes(candidateTitle);
+    };
+
+    // 批量预签发各源搜索令牌，加快「切换资源」加载并节省 Functions 调用次数
+    if (window.ProxyAuth?.prefetchProxyCapabilities && typeof window.buildSearchTargetUrlForApi === 'function') {
+        const searchUrls = resourceOptions
+            .map((opt) => window.buildSearchTargetUrlForApi(opt.key, currentVideoTitle, 1))
+            .filter(Boolean);
+        await window.ProxyAuth.prefetchProxyCapabilities(searchUrls, 'GET');
+    }
+
     let allResults = [];
     await Promise.all(resourceOptions.map(async (opt) => {
         const queryResult = await searchByAPIAndKeyWord(opt.key, currentVideoTitle);
@@ -6458,9 +6487,8 @@ async function showSwitchResourceModal() {
         ));
         const selectable = supported.length === 1
             ? supported.map((entry) => ({ ...entry, selectionMode: 'automatic' }))
-            : (supported.length > 1 ? supported : evaluated.filter(({ identity }) => (
-                identity.decision === 'uncertain'
-            ))).map((entry) => ({ ...entry, selectionMode: 'manual-required' }));
+            : (supported.length > 1 ? supported : evaluated.filter(isPlausibleUncertainCandidate))
+                .map((entry) => ({ ...entry, selectionMode: 'manual-required' }));
         allResults.push(...selectable);
     }));
 
@@ -6521,7 +6549,12 @@ async function showSwitchResourceModal() {
         if (isCurrentA && !isCurrentB) return -1;
         if (!isCurrentA && isCurrentB) return 1;
 
-        // 其余按照速度排序，速度快的在前面（速度为-1表示失败，排到最后）
+        // Core 已验证作品始终排在需人工确认作品前面，避免低置信度结果抢占前排
+        const verifiedA = entryA.selectionMode === 'automatic' ? 0 : 1;
+        const verifiedB = entryB.selectionMode === 'automatic' ? 0 : 1;
+        if (verifiedA !== verifiedB) return verifiedA - verifiedB;
+
+        // 同级别内按照速度排序，速度快的在前面（速度为-1表示失败，排到最后）
         const speedA = speedResults[`${keyA}:${resultA.vod_id}`]?.speed || 99999;
         const speedB = speedResults[`${keyB}:${resultB.vod_id}`]?.speed || 99999;
 
@@ -6531,6 +6564,11 @@ async function showSwitchResourceModal() {
 
         return speedA - speedB;
     });
+
+    if (sortedResults.length === 0) {
+        modalContent.innerHTML = '<div style="text-align:center;padding:28px;color:#aaa;grid-column:1/-1;">未在其他已选资源站中找到匹配作品</div>';
+        return;
+    }
 
     // 渲染资源列表
     let html = '<div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 p-4">';
@@ -6556,6 +6594,7 @@ async function showSwitchResourceModal() {
                     ${safeImageUrl ? `<img src="${escapeHtml(safeImageUrl)}"
                          alt="${safeVodName}"
                          class="w-full h-full object-cover"
+                         referrerpolicy="no-referrer"
                          onerror="this.style.display='none';this.nextElementSibling?.classList.remove('hidden');">` : ''}
                     <div class="${safeImageUrl ? 'hidden ' : ''}w-full h-full flex items-center justify-center text-gray-500 text-xs">无封面</div>
                     
