@@ -4004,9 +4004,7 @@ function initPlayerInternal(videoUrl, ownership) {
                 const errorOverlayEl = document.getElementById('error');
                 const hideLoadingOverlay = () => {
                     videoPlayer?.clearTimer('slowLoadHint');
-                    if (loadingOverlayEl && loadingOverlayEl.style.display !== 'none') {
-                        loadingOverlayEl.style.display = 'none';
-                    }
+                    setPlayerLoadingOverlay(false);
                 };
                 const hideErrorOverlay = () => {
                     if (errorOverlayEl && errorOverlayEl.style.display !== 'none') {
@@ -4034,8 +4032,7 @@ function initPlayerInternal(videoUrl, ownership) {
                     videoPlayer.addEventListener(video, 'playing', function () {
                         if (videoPlayer) videoPlayer._playbackStarted = true;
                         window.isSwitchingVideo = false;
-                        const loading = document.getElementById('player-loading');
-                        if (loading && loading.style.display !== 'none') loading.style.display = 'none';
+                        setPlayerLoadingOverlay(false);
                         const err = document.getElementById('error');
                         if (err && err.style.display !== 'none') err.style.display = 'none';
                         videoPlayer?.clearTimer('slowLoadHint');
@@ -4567,7 +4564,12 @@ function initPlayerInternal(videoUrl, ownership) {
     let sourceSwitchHandoffHandled = false;
     // ⭐⭐⭐ 在这里添加 video:loadedmetadata 事件处理 ⭐⭐⭐
     videoPlayer.addArtEventListener(art, 'video:loadedmetadata', function() {
-        document.getElementById('player-loading').style.display = 'none';
+        if (typeof setPlayerLoadingOverlay === 'function') {
+            setPlayerLoadingOverlay(false);
+        } else {
+            const loadingEl = document.getElementById('player-loading');
+            if (loadingEl) loadingEl.style.display = 'none';
+        }
         videoHasEnded = false;
         const urlParams = new URLSearchParams(window.location.search);
         const savedPosition = parseInt(urlParams.get('position') || '0');
@@ -4674,7 +4676,8 @@ function initPlayerInternal(videoUrl, ownership) {
         }
 
         // 隐藏所有加载指示器
-        const loadingElements = document.querySelectorAll('#player-loading, .player-loading-container');
+        setPlayerLoadingOverlay(false);
+        const loadingElements = document.querySelectorAll('.player-loading-container');
         loadingElements.forEach(el => {
             if (el) el.style.display = 'none';
         });
@@ -4868,14 +4871,34 @@ function filterAdsFromM3U8(m3u8Content, strictMode = false) {
 }
 
 
+// 统一控制外部加载遮罩，并与 ArtPlayer 内置转圈互斥，避免双重图标重叠
+function setPlayerLoadingOverlay(visible, html = null) {
+    const loadingEl = document.getElementById('player-loading');
+    const containerEl = document.getElementById('playerContainer');
+    if (loadingEl) {
+        if (html !== null) {
+            loadingEl.innerHTML = html;
+        }
+        const targetDisplay = visible ? 'flex' : 'none';
+        if (loadingEl.style.display !== targetDisplay) {
+            loadingEl.style.display = targetDisplay;
+        }
+    }
+    if (containerEl) {
+        containerEl.classList.toggle('external-loading-active', Boolean(visible));
+    }
+    if (visible && art?.loading) {
+        art.loading.show = false;
+    }
+}
+
 // 显示错误
 function showError(message) {
     // 在视频已经播放的情况下不显示错误
     if (art && art.video && art.video.currentTime > 1) {
         return;
     }
-    const loadingEl = document.getElementById('player-loading');
-    if (loadingEl) loadingEl.style.display = 'none';
+    setPlayerLoadingOverlay(false);
     const errorEl = document.getElementById('error');
     if (errorEl) errorEl.style.display = 'flex';
     const errorMsgEl = document.getElementById('error-message');
@@ -5080,14 +5103,10 @@ async function loadEpisodeFromWatchRoomSnapshot(snapshot = {}, options = {}) {
 
         const errorElement = document.getElementById('error');
         if (errorElement) errorElement.style.display = 'none';
-        const loadingElement = document.getElementById('player-loading');
-        if (loadingElement) {
-            loadingElement.style.display = 'flex';
-            loadingElement.innerHTML = `
-                <div class="loading-spinner"></div>
-                <div>正在同步切集...</div>
-            `;
-        }
+        setPlayerLoadingOverlay(true, `
+            <div class="loading-spinner"></div>
+            <div>正在同步切集...</div>
+        `);
 
         currentEpisodeEntries = episodes;
         currentEpisodes = episodes;
@@ -5231,12 +5250,11 @@ function playEpisode(index, switchReason = 'manual') {
 
     // 首先隐藏之前可能显示的错误
     document.getElementById('error').style.display = 'none';
-    // 显示加载指示器
-    document.getElementById('player-loading').style.display = 'flex';
-    document.getElementById('player-loading').innerHTML = `
+    // 显示加载指示器（同步关闭 ArtPlayer 内置转圈避免双重重叠）
+    setPlayerLoadingOverlay(true, `
         <div class="loading-spinner"></div>
         <div>正在加载视频...</div>
-    `;
+    `);
 
     // 更新当前剧集索引
     currentEpisodeIndex = index;
