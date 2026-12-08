@@ -3137,9 +3137,16 @@ function setupStartupBuffer(video, ownership) {
 
 function switchPlayerSource(url, ownership) {
     attachPlayerLifecycleOwnership(url, ownership);
-    const startup = videoPlayer?.startupBuffer;
-    if (startup) startup.duringSwitch(() => { art.switch = url; });
-    else art.switch = url;
+    const owner = videoPlayer;
+    const startup = owner?.startupBuffer;
+    window.isSwitchingVideo = true;
+    if (owner) owner.isSwitchingSource = true;
+    try {
+        if (startup) startup.duringSwitch(() => { art.switch = url; });
+        else art.switch = url;
+    } finally {
+        if (owner) owner.isSwitchingSource = false;
+    }
 }
 
 function getPlayerRecoveryState(ownership) {
@@ -3390,6 +3397,7 @@ function bindPlayerRecoverySignals(video, ownership) {
         }
     });
     listen('pause', () => {
+        if (owner.isSwitchingSource) return;
         const startup = owner.startupBuffer?.snapshot();
         if (startup && !startup.userPaused && ['idle', 'waiting', 'ready'].includes(startup.state)) return;
         finishStall('pause');
@@ -3937,54 +3945,40 @@ function initPlayerInternal(videoUrl, ownership) {
 			}),
 		],
         customType: {
-			m3u8: function (video, url) {
-				applyInlineVideoAttributes(video);
-				// ===== 🔥 增强 HLS 销毁 =====
-				if (currentHls) {
-					try {
-						videoPlayer.removeHlsEventListeners(currentHls);
-						// 1. 移除所有事件监听器（关键！）
-						const hlsEvents = [
-							Hls.Events.ERROR,
-							Hls.Events.MANIFEST_PARSED,
-							Hls.Events.FRAG_LOADED,
-							Hls.Events.LEVEL_LOADED,
-							Hls.Events.FRAG_BUFFERED  // ⚠️ 新增：必须清理缓冲监听器
-						];
+            m3u8: function (video, url) {
+                const hlsOwnership = videoPlayer?.lifecycleOwnership || ownership;
+                // 防止 ArtPlayer 异步 url setter 在快速切集时把过期的旧剧集重新挂载
+                if (!videoPlayer || !isCurrentPlayerLifecycle(hlsOwnership) || (currentVideoUrl && url !== currentVideoUrl)) {
+                    return;
+                }
 
-						hlsEvents.forEach(event => {
-							try {
-								currentHls.off(event);
-							} catch (e) {
-								// 忽略
-							}
-						});
+                applyInlineVideoAttributes(video);
+                // ===== 彻底清理旧 HLS 实例与单集定时提示 =====
+                videoPlayer.clearTimer('slowLoadHint');
+                if (currentHls) {
+                    try {
+                        videoPlayer.removeHlsEventListeners(currentHls);
+                        currentHls.stopLoad();
+                        currentHls.detachMedia();
+                        currentHls.destroy();
+                        window.LibertyDebug.log('✅ HLS 实例已完全销毁');
+                    } catch (e) {
+                        console.error('HLS销毁失败:', e);
+                    } finally {
+                        currentHls = null;
+                        if (videoPlayer) videoPlayer.hls = null;
+                    }
+                }
 
-						currentHls.stopLoad();
-						currentHls.detachMedia();
-						currentHls.destroy();
-						window.LibertyDebug.log('✅ HLS 实例已完全销毁');
-					} catch (e) {
-						console.error('HLS销毁失败:', e);
-					} finally {
-						currentHls = null;
-					}
-				}
-
-                // 创建新的HLS实例
+                // 创建新的HLS实例（必须先注册全部监听器，待 MEDIA_ATTACHED 就绪后再 loadSource，防止切集 MSE 死锁）
                 const hls = new Hls(hlsConfig);
                 currentHls = hls;
-                videoPlayer.hls = hls; // 🔥 绑定到 VideoPlayer 实例
-                const hlsOwnership = videoPlayer.lifecycleOwnership || ownership;
+                videoPlayer.hls = hls;
                 setupStartupBuffer(video, hlsOwnership);
 
-                // 跟踪是否已经显示错误
                 let errorDisplayed = false;
-                // 跟踪是否有错误发生
                 let errorCount = 0;
-                // 跟踪视频是否开始播放
-                let playbackStarted = false;
-                // 跟踪视频是否出现bufferAppendError
+                videoPlayer._playbackStarted = false;
                 let bufferAppendErrorCount = 0;
                 let manifestStartedAt = 0;
                 let networkRecoveryCount = 0;
@@ -3994,6 +3988,7 @@ function initPlayerInternal(videoUrl, ownership) {
                 let bufferAppendRecoveryAttempted = false;
                 let lastStallNudgeAt = 0;
                 let lastStallReloadAt = 0;
+                let sourceLoaded = false;
                 const MAX_NETWORK_RECOVERIES = 4;
                 const MAX_MEDIA_RECOVERIES = 3;
                 const RECOVERY_COOLDOWN_MS = 8000;
@@ -4005,6 +4000,61 @@ function initPlayerInternal(videoUrl, ownership) {
                     });
                 };
 
+                const loadingOverlayEl = document.getElementById('player-loading');
+                const errorOverlayEl = document.getElementById('error');
+                const hideLoadingOverlay = () => {
+                    videoPlayer?.clearTimer('slowLoadHint');
+                    if (loadingOverlayEl && loadingOverlayEl.style.display !== 'none') {
+                        loadingOverlayEl.style.display = 'none';
+                    }
+                };
+                const hideErrorOverlay = () => {
+                    if (errorOverlayEl && errorOverlayEl.style.display !== 'none') {
+                        errorOverlayEl.style.display = 'none';
+                    }
+                };
+
+                // 单集 10 秒慢加载提示：切集时自动重置，绝不被上一集的旧定时器误触发
+                videoPlayer.setTimer('slowLoadHint', () => {
+                    if (!isCurrentPlayerLifecycle(hlsOwnership) || currentHls !== hls) return;
+                    if (art && art.video && art.video.currentTime > 0) return;
+                    const loadingElement = document.getElementById('player-loading');
+                    if (loadingElement && loadingElement.style.display !== 'none') {
+                        loadingElement.innerHTML = `
+                            <div class="loading-spinner"></div>
+                            <div>视频加载时间较长，请耐心等待...</div>
+                            <div style="font-size: 12px; color: #aaa; margin-top: 10px;">如长时间无响应，请尝试其他视频源</div>
+                        `;
+                    }
+                }, 10000);
+
+                // 切集时只绑定一次 playing/timeupdate 覆盖层清理，避免重复叠加监听器
+                if (!videoPlayer._overlayVideoListenersBound) {
+                    videoPlayer._overlayVideoListenersBound = true;
+                    videoPlayer.addEventListener(video, 'playing', function () {
+                        if (videoPlayer) videoPlayer._playbackStarted = true;
+                        window.isSwitchingVideo = false;
+                        const loading = document.getElementById('player-loading');
+                        if (loading && loading.style.display !== 'none') loading.style.display = 'none';
+                        const err = document.getElementById('error');
+                        if (err && err.style.display !== 'none') err.style.display = 'none';
+                        videoPlayer?.clearTimer('slowLoadHint');
+                    });
+                    videoPlayer.addEventListener(video, 'timeupdate', function () {
+                        if (video.currentTime > 1) {
+                            const err = document.getElementById('error');
+                            if (err && err.style.display !== 'none') err.style.display = 'none';
+                        }
+                    });
+                }
+
+                addObservedHlsListener(Hls.Events.MEDIA_ATTACHED, () => {
+                    window.isSwitchingVideo = false;
+                    if (!sourceLoaded) {
+                        sourceLoaded = true;
+                        hls.loadSource(url);
+                    }
+                });
                 addObservedHlsListener(Hls.Events.MANIFEST_LOADING, () => {
                     manifestStartedAt = Date.now();
                     notePlayerLifecycleProgress(hlsOwnership, 'manifest-loading');
@@ -4044,51 +4094,6 @@ function initPlayerInternal(videoUrl, ownership) {
                     recordPlayerTelemetry(hlsOwnership, 'level-switched', { level: data?.level ?? null });
                 });
 
-                const loadingOverlayEl = document.getElementById('player-loading');
-                const errorOverlayEl = document.getElementById('error');
-                const hideLoadingOverlay = () => {
-                    if (loadingOverlayEl && loadingOverlayEl.style.display !== 'none') {
-                        loadingOverlayEl.style.display = 'none';
-                    }
-                };
-                const hideErrorOverlay = () => {
-                    if (errorOverlayEl && errorOverlayEl.style.display !== 'none') {
-                        errorOverlayEl.style.display = 'none';
-                    }
-                };
-
-                // 监听视频播放事件
-                videoPlayer.addEventListener(video, 'playing', function () {
-                    playbackStarted = true;
-                    hideLoadingOverlay();
-                    hideErrorOverlay();
-                });
-
-                // 监听视频进度事件（热路径：避免每 250ms 无条件写入 DOM style）
-                videoPlayer.addEventListener(video, 'timeupdate', function () {
-                    if (video.currentTime > 1) {
-                        hideErrorOverlay();
-                    }
-                });
-
-                hls.loadSource(url);
-                hls.attachMedia(video);
-
-                // 缓冲回收完全交由 HLS.js 原生 backBufferLength 统一管理音视频轨道，避免手动单轨 flush 造成音画失步与卡顿
-
-                // 仅在 Safari / iOS 环境下注入 AirPlay <source>，避免干扰 Chromium/Firefox 的 MSE <video>
-                if (isWebkit || isIOSDevice) {
-                    let sourceElement = video.querySelector('source');
-                    if (sourceElement) {
-                        sourceElement.src = url;
-                    } else {
-                        sourceElement = document.createElement('source');
-                        sourceElement.src = url;
-                        video.appendChild(sourceElement);
-                    }
-                    video.disableRemotePlayback = false;
-                }
-
                 videoPlayer.addHlsEventListener(hls, Hls.Events.MANIFEST_PARSED, function () {
                     if (!isCurrentPlayerLifecycle(hlsOwnership) || currentHls !== hls) return;
                     notePlayerLifecycleProgress(hlsOwnership, 'manifest-parsed');
@@ -4100,10 +4105,16 @@ function initPlayerInternal(videoUrl, ownership) {
                         return;
                     }
 
+                    const recovery = getPlayerRecoveryState(hlsOwnership);
+                    if (recovery) recovery.intentionallyPaused = false;
                     const startup = videoPlayer?.startupBuffer;
                     const playback = startup ? startup.requestAutomaticPlay() : video.play();
-                    playback.catch(e => {
-                    });
+                    if (playback && typeof playback.catch === 'function') {
+                        playback.catch(() => {
+                            // 若浏览器策略拦截自动播放，隐藏加载遮罩让用户可直接点播放键
+                            hideLoadingOverlay();
+                        });
+                    }
                 });
 
                 videoPlayer.addHlsEventListener(hls, Hls.Events.ERROR, function (event, data) {
@@ -4121,7 +4132,7 @@ function initPlayerInternal(videoUrl, ownership) {
                     if (data.details === 'bufferAppendError') {
                         bufferAppendErrorCount++;
                         // 如果视频已经开始播放，则忽略这个错误
-                        if (playbackStarted) {
+                        if (videoPlayer?._playbackStarted) {
                             return;
                         }
 
@@ -4221,6 +4232,7 @@ function initPlayerInternal(videoUrl, ownership) {
                 // 监听分段加载事件
                 videoPlayer.addHlsEventListener(hls, Hls.Events.FRAG_LOADED, function (event, data) {
                     if (!isCurrentPlayerLifecycle(hlsOwnership) || currentHls !== hls) return;
+                    if (videoPlayer) videoPlayer._playbackStarted = true;
                     notePlayerLifecycleProgress(hlsOwnership, 'fragment-loaded');
                     videoPlayer?.startupBuffer?.observeFragment(
                         window.LibertyUtils?.playbackTelemetry?.fragmentMetrics?.(data)
@@ -4240,6 +4252,22 @@ function initPlayerInternal(videoUrl, ownership) {
                     hideLoadingOverlay();
                     videoPlayer?.startupBuffer?.progress();
                 });
+
+                // 全部监听器注册完成后再挂载媒体，MEDIA_ATTACHED 触发后再 loadSource
+                hls.attachMedia(video);
+
+                // 仅在 Safari / iOS 环境下注入 AirPlay <source>，避免干扰 Chromium/Firefox 的 MSE <video>
+                if (isWebkit || isIOSDevice) {
+                    let sourceElement = video.querySelector('source');
+                    if (sourceElement) {
+                        sourceElement.src = url;
+                    } else {
+                        sourceElement = document.createElement('source');
+                        sourceElement.src = url;
+                        video.appendChild(sourceElement);
+                    }
+                    video.disableRemotePlayback = false;
+                }
             }
         }
     });
@@ -4677,22 +4705,7 @@ function initPlayerInternal(videoUrl, ownership) {
         }
     });
 
-    // 10秒后如果仍在加载，但不立即显示错误
-    setTimeout(function () {
-        // 如果视频已经播放开始，则不显示错误
-        if (art && art.video && art.video.currentTime > 0) {
-            return;
-        }
-
-        const loadingElement = document.getElementById('player-loading');
-        if (loadingElement && loadingElement.style.display !== 'none') {
-            loadingElement.innerHTML = `
-                <div class="loading-spinner"></div>
-                <div>视频加载时间较长，请耐心等待...</div>
-                <div style="font-size: 12px; color: #aaa; margin-top: 10px;">如长时间无响应，请尝试其他视频源</div>
-            `;
-        }
-    }, 10000);
+    // 10 秒慢加载提示已移至 customType.m3u8 并由 videoPlayer.setTimer('slowLoadHint') 按集隔离管理
 
 // ============================================
     // 🎬 B站方案：温和的内存监控（移到这里）
@@ -5108,18 +5121,25 @@ async function loadEpisodeFromWatchRoomSnapshot(snapshot = {}, options = {}) {
             currentHls = null;
             initPlayer(episodeUrl, lifecycleOwnership);
         } else {
+            window.isSwitchingVideo = true;
             if (videoPlayer) {
                 videoPlayer.clearTimer('autoSaveHistory');
                 videoPlayer.clearTimer('progressSave');
                 videoPlayer.clearTimer('seekDebounce');
-            }
-            if (currentHls) {
+                videoPlayer.clearTimer('slowLoadHint');
+                videoPlayer.destroyHls();
+            } else if (currentHls) {
                 currentHls.stopLoad();
                 currentHls.detachMedia();
+                currentHls.destroy();
             }
+            currentHls = null;
             requestAnimationFrame(() => {
-                if (isCurrentPlayerLifecycle(lifecycleOwnership) && art) {
+                if (!isCurrentPlayerLifecycle(lifecycleOwnership)) return;
+                if (art && !art.isDestroy) {
                     switchPlayerSource(episodeUrl, lifecycleOwnership);
+                } else {
+                    initPlayer(episodeUrl, lifecycleOwnership);
                 }
             });
         }
@@ -5240,21 +5260,26 @@ function playEpisode(index, switchReason = 'manual') {
 		currentHls = null;
 		initPlayer(url, lifecycleOwnership);
 	} else {
+		window.isSwitchingVideo = true;
 		if (videoPlayer) {
 			videoPlayer.clearTimer('autoSaveHistory');
 			videoPlayer.clearTimer('progressSave');
 			videoPlayer.clearTimer('seekDebounce');
-		}
-
-		// 🔥 关键：切集前强制停止旧HLS，再等一帧
-		if (currentHls) {
+			videoPlayer.clearTimer('slowLoadHint');
+			videoPlayer.destroyHls();
+		} else if (currentHls) {
 			currentHls.stopLoad();
 			currentHls.detachMedia();
+			currentHls.destroy();
 		}
+		currentHls = null;
 
 		requestAnimationFrame(() => {
-			if (isCurrentPlayerLifecycle(lifecycleOwnership) && art) {
+			if (!isCurrentPlayerLifecycle(lifecycleOwnership)) return;
+			if (art && !art.isDestroy) {
 				switchPlayerSource(url, lifecycleOwnership);
+			} else {
+				initPlayer(url, lifecycleOwnership);
 			}
 		});
 	}

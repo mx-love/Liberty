@@ -244,3 +244,33 @@ test('player.js and player.css avoid known playback stutter antipatterns', () =>
         'player.css must not force will-change: transform on <video> element'
     );
 });
+
+test('episode switching preserves recovery watchdog and attaches HLS listeners before loadSource', () => {
+    const playerJs = fs.readFileSync(path.join(rootDir, 'js', 'player.js'), 'utf8');
+
+    // 1. switchPlayerSource 必须标记 isSwitchingSource，防止 ArtPlayer 内部 pause 误杀恢复看门狗
+    assert.ok(playerJs.includes('owner.isSwitchingSource = true;'), 'switchPlayerSource must guard internal pause');
+    assert.ok(playerJs.includes('if (owner.isSwitchingSource) return;'), 'pause listener must ignore programmatic switch pause');
+
+    // 2. customType.m3u8 必须先监听 MEDIA_ATTACHED 再 attachMedia，并在 MEDIA_ATTACHED 中调用 loadSource
+    const m3u8Start = playerJs.indexOf('m3u8: function (video, url)');
+    const m3u8End = playerJs.indexOf('window.LibertyPlayer = window.LibertyPlayer || {};', m3u8Start);
+    assert.ok(m3u8Start !== -1 && m3u8End !== -1);
+    const m3u8Body = playerJs.slice(m3u8Start, m3u8End);
+
+    const mediaAttachedIdx = m3u8Body.indexOf('Hls.Events.MEDIA_ATTACHED');
+    const manifestParsedIdx = m3u8Body.indexOf('Hls.Events.MANIFEST_PARSED');
+    const errorListenerIdx = m3u8Body.indexOf('Hls.Events.ERROR');
+    const attachMediaIdx = m3u8Body.indexOf('hls.attachMedia(video);');
+    assert.ok(mediaAttachedIdx !== -1 && attachMediaIdx !== -1);
+    assert.ok(mediaAttachedIdx < attachMediaIdx, 'MEDIA_ATTACHED listener must be registered before attachMedia');
+    assert.ok(manifestParsedIdx < attachMediaIdx, 'MANIFEST_PARSED listener must be registered before attachMedia');
+    assert.ok(errorListenerIdx < attachMediaIdx, 'ERROR listener must be registered before attachMedia');
+
+    // 3. 切集前应完整调用 destroyHls() 而不是只 detachMedia() 留下悬空实例
+    const playEpisodeStart = playerJs.indexOf('function playEpisode(');
+    const playEpisodeEnd = playerJs.indexOf('function playPreviousEpisode(', playEpisodeStart);
+    const playEpisodeBody = playerJs.slice(playEpisodeStart, playEpisodeEnd);
+    assert.ok(playEpisodeBody.includes('videoPlayer.destroyHls();'), 'playEpisode must cleanly destroy old HLS instance');
+    assert.ok(playEpisodeBody.includes("videoPlayer.clearTimer('slowLoadHint');"), 'playEpisode must reset slowLoadHint timer');
+});
