@@ -274,3 +274,29 @@ test('episode switching preserves recovery watchdog and attaches HLS listeners b
     assert.ok(playEpisodeBody.includes('videoPlayer.destroyHls();'), 'playEpisode must cleanly destroy old HLS instance');
     assert.ok(playEpisodeBody.includes("videoPlayer.clearTimer('slowLoadHint');"), 'playEpisode must reset slowLoadHint timer');
 });
+
+test('non-fatal bufferStalledError never aborts in-flight fragments via hls.startLoad and uses native fragLoadPolicy', () => {
+    const playerJs = fs.readFileSync(path.join(rootDir, 'js', 'player.js'), 'utf8');
+
+    const stallStart = playerJs.indexOf("if (!data.fatal && data.details === 'bufferStalledError'");
+    const fatalStart = playerJs.indexOf('if (data.fatal) {', stallStart);
+    assert.ok(stallStart !== -1 && fatalStart !== -1);
+    const stallBlock = playerJs.slice(stallStart, fatalStart);
+    assert.equal(
+        stallBlock.includes('hls.startLoad('),
+        false,
+        'Non-fatal bufferStalledError must NOT call hls.startLoad() which aborts in-flight fragments'
+    );
+
+    const hlsConfigStart = playerJs.indexOf('const hlsConfig = {');
+    const hlsConfigEnd = playerJs.indexOf('art = new Artplayer({', hlsConfigStart);
+    assert.ok(hlsConfigStart !== -1 && hlsConfigEnd !== -1);
+    const hlsConfigBlock = playerJs.slice(hlsConfigStart, hlsConfigEnd);
+    assert.ok(hlsConfigBlock.includes('fragLoadPolicy:'), 'hlsConfig should use HLS.js v1.5 native fragLoadPolicy');
+    assert.ok(hlsConfigBlock.includes('maxLoadTimeMs: 120000'), 'fragLoadPolicy should preserve 120s maxLoadTimeMs');
+    assert.equal(hlsConfigBlock.includes('fragLoadingTimeOut:'), false, 'Avoid legacy fragLoadingTimeOut shrinking maxLoadTimeMs');
+    assert.ok(
+        playerJs.includes('return onSuccess(response, stats, ctx, networkDetails);'),
+        'CustomHlsJsLoader must forward networkDetails to onSuccess'
+    );
+});

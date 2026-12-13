@@ -3836,49 +3836,63 @@ function initPlayerInternal(videoUrl, ownership) {
     // ✅ 在这里添加移动端检测
     const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
 
-    // 🎬 面向采集站 CDN 抖动的稳健 HLS 配置（加大缓冲 + 平滑跨洞 + 预拉分片）
-	const hlsConfig = {
-		debug: false,
-		loader: adFilteringEnabled ? CustomHlsJsLoader : Hls.DefaultConfig.loader,
-		enableWorker: true,
-		lowLatencyMode: false,
+    // 🎬 面向采集站 CDN 抖动的稳健 HLS 配置（秒开优先 + 大前向缓冲 + HLS.js v1.5 原生加载策略）
+    const hlsConfig = {
+        debug: false,
+        loader: adFilteringEnabled ? CustomHlsJsLoader : Hls.DefaultConfig.loader,
+        enableWorker: true,
+        lowLatencyMode: false,
 
-		// 适度扩大前向缓冲与最大缓冲上限，抵抗慢速/抖动节点
-		backBufferLength: isMobileDevice ? 30 : 60,
-		maxBufferLength: isMobileDevice ? 30 : 60,
-		maxMaxBufferLength: isMobileDevice ? 60 : 120,
-		maxBufferSize: isMobileDevice
-			? 50 * 1000 * 1000   // 移动端 50MB
-			: 100 * 1000 * 1000, // 桌面端 100MB
-		maxBufferHole: 0.8,              // 容忍采集站常见 0.4~0.7s PTS 缝隙，减少假卡顿
-		nudgeOffset: 0.2,
-		nudgeMaxRetry: 6,
-		startFragPrefetch: true,         // 预拉取下一个分片，降低起播后二次卡顿
-		maxStarvationDelay: 4,
-		maxLoadingDelay: 4,
+        // 适度扩大前向缓冲与最大缓冲上限，抵抗晚高峰慢速/抖动节点
+        backBufferLength: isMobileDevice ? 30 : 60,
+        maxBufferLength: isMobileDevice ? 30 : 60,
+        maxMaxBufferLength: isMobileDevice ? 60 : 120,
+        maxBufferSize: isMobileDevice
+            ? 50 * 1000 * 1000   // 移动端 50MB
+            : 100 * 1000 * 1000, // 桌面端 100MB
+        maxBufferHole: 0.8,              // 容忍采集站常见 0.4~0.7s PTS 缝隙，减少假卡顿
+        nudgeOffset: 0.2,
+        nudgeMaxRetry: 6,
+        startFragPrefetch: true,         // 预拉取下一个分片，降低起播后二次卡顿
+        maxStarvationDelay: 4,
+        maxLoadingDelay: 4,
 
-		// 稳健重试与超时配置（避免慢 CDN 稍有延迟即被中断）
-		fragLoadingTimeOut: 20000,
-		fragLoadingMaxRetry: 6,
-		fragLoadingMaxRetryTimeout: 32000,
-		fragLoadingRetryDelay: 800,
-		manifestLoadingTimeOut: 15000,
-		manifestLoadingMaxRetry: 3,
-		manifestLoadingRetryDelay: 600,
-		levelLoadingTimeOut: 15000,
-		levelLoadingMaxRetry: 4,
-		levelLoadingRetryDelay: 600,
+        // HLS.js v1.5 原生加载策略：保留 120s 完整分片下载窗口，避免慢 CDN 下大体积 1080P 分片被中途掐断
+        manifestLoadPolicy: {
+            default: {
+                maxTimeToFirstByteMs: 15000,
+                maxLoadTimeMs: 25000,
+                timeoutRetry: { maxNumRetry: 3, retryDelayMs: 500, maxRetryDelayMs: 4000 },
+                errorRetry: { maxNumRetry: 3, retryDelayMs: 600, maxRetryDelayMs: 6000 },
+            },
+        },
+        playlistLoadPolicy: {
+            default: {
+                maxTimeToFirstByteMs: 15000,
+                maxLoadTimeMs: 25000,
+                timeoutRetry: { maxNumRetry: 3, retryDelayMs: 500, maxRetryDelayMs: 4000 },
+                errorRetry: { maxNumRetry: 4, retryDelayMs: 600, maxRetryDelayMs: 6000 },
+            },
+        },
+        fragLoadPolicy: {
+            default: {
+                maxTimeToFirstByteMs: 15000,
+                maxLoadTimeMs: 120000,
+                timeoutRetry: { maxNumRetry: 4, retryDelayMs: 500, maxRetryDelayMs: 4000 },
+                errorRetry: { maxNumRetry: 6, retryDelayMs: 800, maxRetryDelayMs: 8000 },
+            },
+        },
 
-		startLevel: -1,
-		abrEwmaDefaultEstimate: 2000000,
-		abrBandWidthFactor: 0.9,
-		abrBandWidthUpFactor: 0.7,
-		abrMaxWithRealBitrate: true,
-		stretchShortVideoTrack: true,
-		appendErrorMaxRetry: 4,
-		liveSyncDurationCount: 3,
-		liveDurationInfinity: false
-	};
+        startLevel: -1,
+        abrEwmaDefaultEstimate: 2000000,
+        abrBandWidthFactor: 0.9,
+        abrBandWidthUpFactor: 0.7,
+        abrMaxWithRealBitrate: true,
+        stretchShortVideoTrack: true,
+        appendErrorMaxRetry: 4,
+        liveSyncDurationCount: 3,
+        liveDurationInfinity: false,
+    };
 
     // Create new ArtPlayer instance
     art = new Artplayer({
@@ -3987,7 +4001,6 @@ function initPlayerInternal(videoUrl, ownership) {
                 let lastMediaRecoveryAt = 0;
                 let bufferAppendRecoveryAttempted = false;
                 let lastStallNudgeAt = 0;
-                let lastStallReloadAt = 0;
                 let sourceLoaded = false;
                 const MAX_NETWORK_RECOVERIES = 4;
                 const MAX_MEDIA_RECOVERIES = 3;
@@ -4145,11 +4158,11 @@ function initPlayerInternal(videoUrl, ownership) {
                         }
                     }
 
-                    // 主动自愈非致命卡顿：跨过时间戳微空洞或唤醒缓冲加载
+                    // 主动自愈非致命卡顿：仅在前方已存在有效缓冲时跨过 PTS 微空洞；
+                    // 严禁在此调用 hls.startLoad()，因为 startLoad() 内部会先 stopLoad() 并 abort 正在下载中的 .ts 分片，导致慢源陷入无限重下死循环
                     if (!data.fatal && data.details === 'bufferStalledError' && video && !video.paused && !video.seeking) {
                         const nowMs = Date.now();
                         const currentTime = Number(video.currentTime) || 0;
-                        let jumpedHole = false;
                         try {
                             const ranges = video.buffered;
                             for (let idx = 0; idx < ranges.length; idx += 1) {
@@ -4159,7 +4172,6 @@ function initPlayerInternal(videoUrl, ownership) {
                                     if (nowMs - lastStallNudgeAt >= 2000) {
                                         lastStallNudgeAt = nowMs;
                                         video.currentTime = rangeStart + 0.05;
-                                        jumpedHole = true;
                                         recordPlayerTelemetry(hlsOwnership, 'hls-recovery', {
                                             recoveryReason: 'buffer-hole-nudge',
                                             recoveryOutcome: 'seek-over-hole',
@@ -4171,14 +4183,6 @@ function initPlayerInternal(videoUrl, ownership) {
                             }
                         } catch (nudgeError) {
                             // 忽略无效 buffered 状态
-                        }
-                        if (!jumpedHole && nowMs - lastStallReloadAt >= 4000) {
-                            lastStallReloadAt = nowMs;
-                            try {
-                                hls.startLoad();
-                            } catch (reloadError) {
-                                // 忽略
-                            }
                         }
                     }
 
@@ -4742,13 +4746,13 @@ class CustomHlsJsLoader extends Hls.DefaultConfig.loader {
             // 拦截manifest和level请求
             if (context.type === 'manifest' || context.type === 'level') {
                 const onSuccess = callbacks.onSuccess;
-                callbacks.onSuccess = function (response, stats, context) {
+                callbacks.onSuccess = function (response, stats, ctx, networkDetails) {
                     // 如果是m3u8文件，处理内容以移除广告分段
                     if (response.data && typeof response.data === 'string') {
                         // 过滤掉广告段 - 实现更精确的广告过滤逻辑
                         response.data = filterAdsFromM3U8(response.data, true);
                     }
-                    return onSuccess(response, stats, context);
+                    return onSuccess(response, stats, ctx, networkDetails);
                 };
             }
             // 执行原始load方法
